@@ -6,5 +6,6 @@
 //! bloco ao outro, atalhos Markdown mudam o tipo e ⌘Z desfaz pelo Loro.
 
 mod editor;
+mod slash;
 
 pub use editor::{EditorEvent, PageEditor};

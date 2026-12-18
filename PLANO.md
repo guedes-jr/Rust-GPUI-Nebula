@@ -103,7 +103,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 ### Fase 2 — Editor de blocos (núcleo, ≈3–4 semanas)
 - [x] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider. *(toggle fica para depois)*
 - [ ] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(dentro do bloco e setas entre blocos feitos; falta selecionar vários blocos)*
-- [ ] **Slash menu** (`/`) para inserir qualquer bloco.
+- [x] **Slash menu** (`/`) para inserir qualquer bloco.
 - [x] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
 - [ ] Formatação inline (`⌘B/I/E`, links) e menu flutuante ao selecionar texto.
 - [ ] Arrastar blocos (handle `⋮⋮`), indentar/desindentar (Tab/Shift+Tab). *(indentar feito)*
@@ -176,7 +176,6 @@ Nada de copiar código ou assets proprietários.
 
 Fases 0 e 1 concluídas; Fase 2 em andamento. Próximos:
 
-1. Slash menu (`/`).
-2. Formatação inline (negrito, itálico, código, links) com marcas do Loro.
-3. Arrastar blocos e selecionar vários blocos.
-4. Repositório remoto, para a CI rodar.
+1. Formatação inline (negrito, itálico, código, links) com marcas do Loro.
+2. Arrastar blocos e selecionar vários blocos.
+3. Repositório remoto, para a CI rodar.

@@ -6,8 +6,8 @@ use gpui_kit::{
     component::{
         Icon, IconName, Sizable, h_flex,
         input::{
-            Backspace, Enter, Indent, IndentInline, InputEvent, MoveDown, MoveLeft, MoveRight,
-            MoveUp, Outdent, OutdentInline, Redo, Textarea, TextareaState, Undo,
+            Backspace, Enter, Escape, Indent, IndentInline, InputEvent, MoveDown, MoveLeft,
+            MoveRight, MoveUp, Outdent, OutdentInline, Redo, Textarea, TextareaState, Undo,
         },
         v_flex,
     },
@@ -16,7 +16,9 @@ use gpui_kit::{
     px,
 };
 use nebula_model::{Block, BlockId, BlockKind, PageDoc, markdown_shortcut};
-use nebula_theme::{MONO_FONT, accent_gradient, color, palette::*};
+use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
+
+use crate::slash::{self, SlashItem};
 
 /// Recuo por nível de indentação.
 const INDENT_WIDTH: f32 = 24.;
@@ -49,6 +51,16 @@ pub struct PageEditor {
     doc: PageDoc,
     rows: Vec<Row>,
     focused: Option<BlockId>,
+    slash: Option<SlashMenu>,
+}
+
+/// Slash menu aberto num bloco.
+struct SlashMenu {
+    block: BlockId,
+    /// Offset da `/` no texto do bloco.
+    start: usize,
+    items: Vec<&'static SlashItem>,
+    selected: usize,
 }
 
 impl EventEmitter<EditorEvent> for PageEditor {}
@@ -59,6 +71,7 @@ impl PageEditor {
             doc,
             rows: Vec::new(),
             focused: None,
+            slash: None,
         };
         this.sync(window, cx);
         this
@@ -175,6 +188,9 @@ impl PageEditor {
             }
             InputEvent::Focus => {
                 self.focused = Some(id);
+                if self.slash.as_ref().is_some_and(|menu| menu.block != id) {
+                    self.slash = None;
+                }
                 self.update_placeholder(id, true, window, cx);
             }
             InputEvent::Blur => {
@@ -254,8 +270,93 @@ impl PageEditor {
             return;
         }
 
+        let cursor = self.rows[index].input.read(cx).cursor();
+        self.track_slash(id, &self.rows[index].block.text.clone(), &value, cursor);
         if self.doc.set_text(id, &value).is_ok() {
             self.rows[index].block.text = value;
+            self.changed(cx);
+        }
+    }
+
+    /// Abre, filtra ou fecha o slash menu depois de uma edição no bloco.
+    fn track_slash(&mut self, id: BlockId, old: &str, new: &str, cursor: usize) {
+        match &mut self.slash {
+            Some(menu) if menu.block == id => match slash::query(new, menu.start, cursor) {
+                Some(query) => {
+                    menu.items = slash::filter(query);
+                    menu.selected = 0;
+                    // Sem resultado e com espaço: a pessoa só estava escrevendo.
+                    if menu.items.is_empty() && query.ends_with(' ') {
+                        self.slash = None;
+                    }
+                }
+                None => self.slash = None,
+            },
+            _ => {
+                self.slash = slash::opened_at(old, new, cursor).map(|start| SlashMenu {
+                    block: id,
+                    start,
+                    items: slash::filter(""),
+                    selected: 0,
+                });
+            }
+        }
+    }
+
+    fn slash_open_in(&self, id: BlockId) -> bool {
+        self.slash
+            .as_ref()
+            .is_some_and(|menu| menu.block == id && !menu.items.is_empty())
+    }
+
+    fn move_slash_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
+        if let Some(menu) = &mut self.slash {
+            let len = menu.items.len() as isize;
+            if len > 0 {
+                menu.selected = (menu.selected as isize + delta).rem_euclid(len) as usize;
+                cx.notify();
+            }
+        }
+    }
+
+    /// Aplica o item `index` do slash menu: tira `/consulta` do texto e muda o
+    /// tipo do bloco (a divisória entra como bloco novo).
+    fn apply_slash(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(menu) = self.slash.take() else {
+            return;
+        };
+        let Some(item) = menu.items.get(index) else {
+            return;
+        };
+        let id = menu.block;
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let cursor = row.input.read(cx).cursor();
+        let mut text = row.block.text.clone();
+        let end = cursor.clamp(menu.start + 1, text.len());
+        text.replace_range(menu.start..end, "");
+
+        self.doc.checkpoint();
+        let mut focus = (id, menu.start);
+        let result = self.doc.set_text(id, &text).and_then(|()| {
+            if item.kind == BlockKind::Divider {
+                let after = if text.trim().is_empty() {
+                    self.doc.set_kind(id, BlockKind::Divider)?;
+                    id
+                } else {
+                    self.doc.insert_after(id, BlockKind::Divider, "")?
+                };
+                focus = (self.doc.insert_after(after, BlockKind::Paragraph, "")?, 0);
+                Ok(())
+            } else {
+                self.doc.set_kind(id, item.kind)
+            }
+        });
+        self.doc.checkpoint();
+        if result.is_ok() {
+            self.sync(window, cx);
+            self.focus_block(focus.0, Some(focus.1), window, cx);
             self.changed(cx);
         }
     }
@@ -303,6 +404,12 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.slash_open_in(id) {
+            cx.stop_propagation();
+            let selected = self.slash.as_ref().map_or(0, |menu| menu.selected);
+            self.apply_slash(selected, window, cx);
+            return;
+        }
         let Some(row) = self.row(id) else {
             return;
         };
@@ -401,6 +508,11 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.slash_open_in(id) {
+            cx.stop_propagation();
+            self.move_slash_selection(direction, cx);
+            return;
+        }
         let Some(row) = self.row(id) else {
             return;
         };
@@ -430,10 +542,15 @@ impl PageEditor {
             return;
         };
         let range = row.input.read(cx).selected_range();
+        let len = row.block.text.len();
+        if self.slash.is_some() {
+            self.slash = None;
+            cx.notify();
+        }
         let at_edge = if direction < 0 {
             range.end == 0
         } else {
-            range.start == row.block.text.len()
+            range.start == len
         };
         if range.is_empty() && at_edge {
             self.leave_block(id, direction, window, cx);
@@ -684,9 +801,125 @@ impl PageEditor {
             .capture_action(cx.listener(move |this, _: &MoveRight, window, cx| {
                 this.on_horizontal(id, 1, window, cx)
             }))
+            .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+                if this.slash.as_ref().is_some_and(|menu| menu.block == id) {
+                    cx.stop_propagation();
+                    this.slash = None;
+                    cx.notify();
+                }
+            }))
+            .relative()
             .children(marker)
             .child(body)
+            .when(self.slash_open_in(id), |this| {
+                this.child(self.render_slash_menu(style.line_height + 6., cx))
+            })
             .into_any_element()
+    }
+
+    fn render_slash_menu(&self, top: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = self.slash.as_ref().expect("só desenhado com o menu aberto");
+        let selected = menu.selected;
+        let items: Vec<AnyElement> = menu
+            .items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| {
+                let active = index == selected;
+                h_flex()
+                    .id(("slash-item", index))
+                    .test_support()
+                    .h(px(40.))
+                    .px_2()
+                    .gap_2p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(active, |this| this.bg(accent_gradient_alpha(0.18)))
+                    .on_mouse_move(
+                        cx.listener(move |this, _: &gpui_kit::MouseMoveEvent, _, cx| {
+                            if let Some(menu) = &mut this.slash
+                                && menu.selected != index
+                            {
+                                menu.selected = index;
+                                cx.notify();
+                            }
+                        }),
+                    )
+                    // No mouse down, antes de o campo perder o foco.
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.apply_slash(index, window, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(color(BORDER))
+                            .bg(color(BG_SURFACE))
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(color(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+                            .child(item.glyph),
+                    )
+                    .child(
+                        v_flex()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(color(TEXT_PRIMARY))
+                                    .child(item.label),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(color(TEXT_MUTED))
+                                    .child(item.hint),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        gpui_kit::deferred(
+            v_flex()
+                .id("slash-menu")
+                .test_support()
+                .absolute()
+                .top(px(top))
+                .left(px(0.))
+                .w(px(300.))
+                .max_h(px(330.))
+                .overflow_y_scroll()
+                .p_1()
+                .gap_0p5()
+                .rounded_lg()
+                .border_1()
+                .border_color(color(BORDER))
+                .bg(color(BG_ELEVATED))
+                .shadow_lg()
+                .occlude()
+                .font_family(nebula_theme::UI_FONT)
+                .child(
+                    div()
+                        .px_2()
+                        .pt_1()
+                        .pb_0p5()
+                        .text_xs()
+                        .text_color(color(TEXT_FAINT))
+                        .child("Blocos"),
+                )
+                .children(items),
+        )
+        .with_priority(1)
     }
 }
 
@@ -808,7 +1041,7 @@ fn placeholder(kind: BlockKind, focused: bool) -> &'static str {
         BlockKind::Quote => "Citação",
         BlockKind::Callout => "Destaque",
         BlockKind::Code => "Código",
-        BlockKind::Paragraph if focused => "Escreva, ou use # - 1. [] > ``` --- para formatar",
+        BlockKind::Paragraph if focused => "Escreva, ou digite / para escolher o tipo de bloco",
         BlockKind::Paragraph | BlockKind::Divider => "",
     }
 }
@@ -1040,5 +1273,101 @@ mod tests {
         })
         .unwrap();
         assert!(editor.read_with(cx, |editor, _| editor.doc().block(id).unwrap().checked));
+    }
+
+    fn slash_open(cx: &mut TestAppContext, editor: &Entity<PageEditor>) -> bool {
+        editor.read_with(cx, |editor, _| editor.slash.is_some())
+    }
+
+    #[gpui_kit::test]
+    async fn slash_menu_filters_and_applies_with_enter(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["/"]);
+        assert!(slash_open(cx, &editor));
+        type_keys(cx, window, &["tit", "[enter]", "Visão geral"]);
+        assert!(!slash_open(cx, &editor));
+        assert_eq!(
+            blocks(cx, &editor),
+            [(BlockKind::Heading1, 0, "Visão geral".into())]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn slash_menu_arrows_choose_the_item(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(
+            cx,
+            window,
+            &["/", "[down]", "[down]", "[up]", "[down]", "[enter]"],
+        );
+        assert_eq!(
+            blocks(cx, &editor),
+            [(BlockKind::Heading2, 0, String::new())]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn slash_menu_keeps_the_text_before_the_slash(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["veja ", "/", "codigo", "[enter]"]);
+        assert_eq!(blocks(cx, &editor), [(BlockKind::Code, 0, "veja ".into())]);
+    }
+
+    #[gpui_kit::test]
+    async fn escape_closes_the_menu_and_keeps_the_text(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["/", "tit", "[escape]"]);
+        assert!(!slash_open(cx, &editor));
+        type_keys(cx, window, &["[enter]"]);
+        assert_eq!(blocks(cx, &editor), [p("/tit"), p("")]);
+    }
+
+    #[gpui_kit::test]
+    async fn slash_inside_a_word_does_not_open_the_menu(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["e", "/", "ou"]);
+        assert!(!slash_open(cx, &editor));
+        assert_eq!(blocks(cx, &editor), [p("e/ou")]);
+    }
+
+    #[gpui_kit::test]
+    async fn slash_divider_adds_a_paragraph_below(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["/", "divisoria", "[enter]", "depois"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [(BlockKind::Divider, 0, String::new()), p("depois")]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn clicking_a_slash_item_applies_it(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["/"]);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let block = window.find(("block", 0usize)).bounds();
+            let menu = window.find("slash-menu").bounds();
+            assert!(
+                menu.top() >= block.top() + px(20.),
+                "abaixo do bloco: {menu:?} {block:?}"
+            );
+            assert!(
+                (menu.left() - block.left()).abs() < px(1.),
+                "alinhado: {menu:?} {block:?}"
+            );
+            assert!(
+                menu.size.height > px(200.) && menu.size.width == px(300.),
+                "{menu:?}"
+            );
+            window.click(("slash-item", 6usize), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        type_keys(cx, window, &["comprar café"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [(BlockKind::Todo, 0, "comprar café".into())]
+        );
     }
 }

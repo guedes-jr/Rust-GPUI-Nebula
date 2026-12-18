@@ -242,6 +242,7 @@ impl PageDoc {
                  editável: experimente.",
             ),
             (Heading2, 0, "Escrevendo"),
+            (Bullet, 0, "Digite / para escolher o tipo de bloco"),
             (Bullet, 0, "# , ## ou ### seguidos de espaço viram títulos"),
             (Bullet, 0, "- vira lista, 1. lista numerada e [] tarefa"),
             (
