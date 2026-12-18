@@ -2194,9 +2194,8 @@ mod tests {
         let (window, editor) = open(cx, doc);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(
-                window.find(("drag", 0usize)).visible(),
-                false,
+            assert!(
+                !window.find(("drag", 0usize)).visible(),
                 "só aparece no hover"
             );
             window.hover(("frame", 0usize), cx);
