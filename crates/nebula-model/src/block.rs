@@ -668,6 +668,91 @@ impl PageDoc {
         Ok(())
     }
 
+    /// O bloco e os que vêm logo abaixo com indentação maior (os filhos dele),
+    /// como faixa de índices.
+    pub fn subtree(&self, id: BlockId) -> Option<std::ops::Range<usize>> {
+        let blocks = self.blocks();
+        let start = blocks.iter().position(|block| block.id == id)?;
+        let indent = blocks[start].indent;
+        let end = blocks[start + 1..]
+            .iter()
+            .position(|block| block.indent <= indent)
+            .map_or(blocks.len(), |offset| start + 1 + offset);
+        Some(start..end)
+    }
+
+    /// Move o bloco, com os filhos, para antes ou depois de `anchor` (arrastar).
+    /// Antes: fica no nível de `anchor`. Depois: logo abaixo da linha de
+    /// `anchor`, no nível do primeiro filho dele se tiver filhos. Devolve se
+    /// algo mudou; soltar dentro de si mesmo não faz nada.
+    pub fn move_with_children(
+        &mut self,
+        id: BlockId,
+        anchor: BlockId,
+        after: bool,
+    ) -> DocResult<bool> {
+        let blocks = self.blocks();
+        let moving = self.subtree(id).ok_or(DocError::BlockNotFound(id))?;
+        let anchor_index = self
+            .index_of(anchor)
+            .ok_or(DocError::BlockNotFound(anchor))?;
+        if moving.contains(&anchor_index) {
+            return Ok(false);
+        }
+        let anchor_block = &blocks[anchor_index];
+        let new_indent = match blocks.get(anchor_index + 1) {
+            Some(next) if after && next.indent > anchor_block.indent => next.indent,
+            _ => anchor_block.indent,
+        };
+
+        // Ordem desejada: tira o grupo e põe junto da âncora.
+        let group: Vec<BlockId> = blocks[moving.clone()]
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        let mut order: Vec<BlockId> = blocks
+            .iter()
+            .map(|block| block.id)
+            .filter(|block| !group.contains(block))
+            .collect();
+        let at = order
+            .iter()
+            .position(|block| *block == anchor)
+            .expect("âncora fora do grupo")
+            + usize::from(after);
+        order.splice(at..at, group.iter().copied());
+
+        let current: Vec<BlockId> = blocks.iter().map(|block| block.id).collect();
+        let delta = new_indent as i16 - blocks[moving.start].indent as i16;
+        if order == current && delta == 0 {
+            return Ok(false);
+        }
+
+        // Leva cada bloco à posição final, da primeira para a última.
+        let list = self.list();
+        let mut live = current;
+        for (target, id) in order.iter().enumerate() {
+            let from = live
+                .iter()
+                .position(|block| block == id)
+                .expect("bloco da lista");
+            if from != target {
+                list.mov(from, target)?;
+                let moved = live.remove(from);
+                live.insert(target, moved);
+            }
+        }
+        if delta != 0 {
+            for block in &blocks[moving] {
+                let (_, map) = self.map_of(block.id)?;
+                let indent = (block.indent as i16 + delta).clamp(0, MAX_INDENT as i16);
+                map.insert("indent", indent as i64)?;
+            }
+        }
+        self.commit();
+        Ok(true)
+    }
+
     // Formatação
 
     /// Reaplica `spans` em `text`, deslocados `offset` bytes.
@@ -1123,6 +1208,94 @@ mod tests {
         assert!(restored.block(id).unwrap().spans[0].marks.italic);
         assert!(doc.undo());
         assert!(doc.block(id).unwrap().spans.is_empty());
+    }
+
+    fn outline(doc: &PageDoc) -> Vec<(u8, String)> {
+        doc.blocks()
+            .into_iter()
+            .map(|block| (block.indent, block.text))
+            .collect()
+    }
+
+    fn sample_outline() -> PageDoc {
+        PageDoc::with_blocks(&[
+            (BlockKind::Bullet, 0, "A"),
+            (BlockKind::Bullet, 1, "A1"),
+            (BlockKind::Bullet, 1, "A2"),
+            (BlockKind::Bullet, 0, "B"),
+            (BlockKind::Bullet, 0, "C"),
+            (BlockKind::Bullet, 1, "C1"),
+        ])
+    }
+
+    fn id_of(doc: &PageDoc, text: &str) -> BlockId {
+        doc.blocks()
+            .into_iter()
+            .find(|block| block.text == text)
+            .unwrap()
+            .id
+    }
+
+    #[test]
+    fn subtree_spans_the_indented_children() {
+        let doc = sample_outline();
+        assert_eq!(doc.subtree(id_of(&doc, "A")), Some(0..3));
+        assert_eq!(doc.subtree(id_of(&doc, "A1")), Some(1..2));
+        assert_eq!(doc.subtree(id_of(&doc, "C")), Some(4..6));
+    }
+
+    #[test]
+    fn moving_takes_the_children_along() {
+        let mut doc = sample_outline();
+        let (a, c) = (id_of(&doc, "A"), id_of(&doc, "C"));
+        assert!(doc.move_with_children(a, c, false).unwrap());
+        assert_eq!(
+            outline(&doc),
+            [
+                (0, "B"),
+                (0, "A"),
+                (1, "A1"),
+                (1, "A2"),
+                (0, "C"),
+                (1, "C1")
+            ]
+            .map(|(i, t)| (i, t.to_string()))
+        );
+    }
+
+    #[test]
+    fn dropping_after_a_parent_makes_a_first_child() {
+        let mut doc = sample_outline();
+        let (b, c) = (id_of(&doc, "B"), id_of(&doc, "C"));
+        assert!(doc.move_with_children(b, c, true).unwrap());
+        assert_eq!(
+            outline(&doc),
+            [
+                (0, "A"),
+                (1, "A1"),
+                (1, "A2"),
+                (0, "C"),
+                (1, "B"),
+                (1, "C1")
+            ]
+            .map(|(i, t)| (i, t.to_string()))
+        );
+        // E um filho arrastado para antes de uma raiz sobe de nível, com os filhos.
+        let a1 = id_of(&doc, "A1");
+        let a = id_of(&doc, "A");
+        assert!(doc.move_with_children(a1, a, false).unwrap());
+        assert_eq!(outline(&doc)[0], (0, "A1".to_string()));
+    }
+
+    #[test]
+    fn dropping_into_itself_does_nothing() {
+        let mut doc = sample_outline();
+        let (a, a2, b) = (id_of(&doc, "A"), id_of(&doc, "A2"), id_of(&doc, "B"));
+        assert!(!doc.move_with_children(a, a2, true).unwrap());
+        assert!(!doc.move_with_children(a, a, false).unwrap());
+        // B depois de A2 (sem filhos) entra no nível de A2: vira filho de A.
+        assert!(doc.move_with_children(b, a2, true).unwrap());
+        assert_eq!(outline(&doc)[3], (1, "B".to_string()));
     }
 
     #[test]

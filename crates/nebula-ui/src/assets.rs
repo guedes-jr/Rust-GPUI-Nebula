@@ -17,6 +17,10 @@ const EXTRA: &[(&str, &[u8])] = &[
         "icons/pencil.svg",
         include_bytes!("../../../assets/icons/pencil.svg"),
     ),
+    (
+        "icons/grip-vertical.svg",
+        include_bytes!("../../../assets/icons/grip-vertical.svg"),
+    ),
 ];
 
 /// Fonte de assets do Nebula. Passe para `Application::with_assets`.
@@ -48,7 +52,11 @@ mod tests {
 
     #[test]
     fn extra_icons_match_their_lucide_names() {
-        for icon in [LucideIcon::Trash, LucideIcon::Pencil] {
+        for icon in [
+            LucideIcon::Trash,
+            LucideIcon::Pencil,
+            LucideIcon::GripVertical,
+        ] {
             let path = icon.path();
             let loaded = Assets.load(&path).unwrap();
             assert!(loaded.is_some_and(|svg| svg.starts_with(b"<svg")), "{path}");

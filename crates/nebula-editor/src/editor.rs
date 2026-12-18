@@ -26,6 +26,36 @@ use crate::{
     slash::{self, SlashItem},
 };
 
+/// Faixa à esquerda dos blocos onde fica a alça de arrastar.
+const HANDLE_GUTTER: f32 = 28.;
+
+/// O valor carregado ao arrastar um bloco pela alça.
+#[derive(Clone)]
+pub(crate) struct DraggedBlock {
+    id: BlockId,
+    label: SharedString,
+}
+
+impl Render for DraggedBlock {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(360.))
+            .px_3()
+            .py_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(color(ACCENT_VIOLET))
+            .bg(color(BG_ELEVATED))
+            .shadow_lg()
+            .text_sm()
+            .text_color(color(TEXT_PRIMARY))
+            .font_family(nebula_theme::UI_FONT)
+            .opacity(0.94)
+            .truncate()
+            .child(self.label.clone())
+    }
+}
+
 /// Recuo por nível de indentação.
 const INDENT_WIDTH: f32 = 24.;
 /// Padding horizontal que o campo de texto mantém no tamanho XSmall.
@@ -852,6 +882,121 @@ impl PageEditor {
 
     // Render
 
+    /// Solta o bloco arrastado antes ou depois de `anchor`.
+    fn drop_block(
+        &mut self,
+        dragged: BlockId,
+        anchor: BlockId,
+        after: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.doc.checkpoint();
+        let moved = self
+            .doc
+            .move_with_children(dragged, anchor, after)
+            .unwrap_or(false);
+        self.doc.checkpoint();
+        if moved {
+            self.sync(window, cx);
+            self.changed(cx);
+        }
+    }
+
+    /// A linha do bloco com a alça de arrastar à esquerda e as faixas que
+    /// recebem um bloco arrastado (metade de cima: antes; de baixo: depois).
+    fn render_frame(
+        &self,
+        index: usize,
+        number: Option<u32>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let block = &self.rows[index].block;
+        let id = block.id;
+        let style = TextStyle::of(block.kind);
+        let top = if block.kind == BlockKind::Divider {
+            px(12. - 10.)
+        } else {
+            px(2. + style.space_above + (style.line_height - 20.) / 2.)
+        };
+        let group = SharedString::from(format!("block-group-{index}"));
+        let label: SharedString = match block.kind {
+            BlockKind::Divider => "Divisória".into(),
+            _ if block.text.is_empty() => "Bloco vazio".into(),
+            _ => block
+                .text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_string()
+                .into(),
+        };
+
+        let handle = div()
+            .id(("drag", index))
+            .test_support()
+            .absolute()
+            .left(px(block.indent as f32 * INDENT_WIDTH + 4.))
+            .top(top)
+            .size(px(20.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .opacity(0.)
+            .group_hover(group.clone(), |style| style.opacity(1.))
+            .text_color(color(TEXT_FAINT))
+            .cursor_grab()
+            .hover(|style| style.bg(color(BG_HOVER)).text_color(color(TEXT_SECONDARY)))
+            .on_drag(DraggedBlock { id, label }, |dragged, _, _, cx| {
+                cx.new(|_| dragged.clone())
+            })
+            .child(Icon::new(gpui_kit::assets::IconName::GripVertical).xsmall());
+
+        let row = self.render_row(index, number, cx);
+        let zone = |name: &'static str, after: bool| {
+            div()
+                .id((name, index))
+                .test_support()
+                .absolute()
+                .left(px(HANDLE_GUTTER))
+                .right_0()
+                .h(gpui_kit::relative(0.5))
+                .on_drop(
+                    cx.listener(move |this, dragged: &DraggedBlock, window, cx| {
+                        this.drop_block(dragged.id, id, after, window, cx)
+                    }),
+                )
+        };
+        let line = color(ACCENT_VIOLET);
+
+        div()
+            .id(("frame", index))
+            .test_support()
+            .group(group)
+            .relative()
+            .w_full()
+            .ml(px(-HANDLE_GUTTER))
+            .pl(px(HANDLE_GUTTER))
+            .child(handle)
+            .child(row)
+            .child(
+                zone("drop-before", false)
+                    .top_0()
+                    .drag_over::<DraggedBlock>(move |style, _, _, _| {
+                        style.border_t_2().border_color(line)
+                    }),
+            )
+            .child(
+                zone("drop-after", true)
+                    .bottom_0()
+                    .drag_over::<DraggedBlock>(move |style, _, _, _| {
+                        style.border_b_2().border_color(line)
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn render_row(&self, index: usize, number: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
         let row = &self.rows[index];
         let block = &row.block;
@@ -1415,7 +1560,7 @@ impl Render for PageEditor {
             .collect();
 
         let rows: Vec<AnyElement> = (0..self.rows.len())
-            .map(|index| self.render_row(index, numbers[index], cx))
+            .map(|index| self.render_frame(index, numbers[index], cx))
             .collect();
 
         v_flex()
@@ -1539,7 +1684,8 @@ mod tests {
         let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
             let view = cx.new(|cx| PageEditor::new(doc, window, cx));
             editor = Some(view.clone());
-            Root::new(view, window, cx)
+            let page = cx.new(|_| Page(view));
+            Root::new(page, window, cx)
         });
         let editor = editor.unwrap();
         cx.update_window(window.into(), |_, window, cx| {
@@ -1549,6 +1695,15 @@ mod tests {
         })
         .unwrap();
         (window, editor)
+    }
+
+    /// O editor com a margem da página, como no app (a alça fica nela).
+    struct Page(Entity<PageEditor>);
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().pl_12().child(self.0.clone())
+        }
     }
 
     /// Digita `text` e aperta `keys` em ordem; cada item é texto ou uma tecla
@@ -2026,5 +2181,39 @@ mod tests {
         type_keys(cx, window, &["texto", "[cmd-k]"]);
         assert!(events.borrow().contains(&EditorEvent::OpenCommandPalette));
         assert!(editor.read_with(cx, |editor, _| editor.link_edit.is_none()));
+    }
+
+    #[gpui_kit::test]
+    async fn dragging_the_handle_moves_the_block_with_its_children(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Bullet, 0, "A"),
+            (BlockKind::Bullet, 1, "A1"),
+            (BlockKind::Bullet, 0, "B"),
+            (BlockKind::Paragraph, 0, "C"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(
+                window.find(("drag", 0usize)).visible(),
+                false,
+                "só aparece no hover"
+            );
+            window.hover(("frame", 0usize), cx);
+            window.drag_to(("drag", 0usize), ("drop-after", 3usize), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let texts: Vec<(u8, String)> = blocks(cx, &editor)
+            .into_iter()
+            .map(|(_, indent, text)| (indent, text))
+            .collect();
+        assert_eq!(
+            texts,
+            [(0, "B"), (0, "C"), (0, "A"), (1, "A1")].map(|(i, t)| (i, t.to_string()))
+        );
+        // ⌘Z desfaz o arrasto.
+        type_keys(cx, window, &["[cmd-z]"]);
+        assert_eq!(blocks(cx, &editor)[0].2, "A");
     }
 }
