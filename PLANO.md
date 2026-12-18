@@ -101,13 +101,13 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Persistência básica: workspace em SQLite, autosave com debounce.
 
 ### Fase 2 — Editor de blocos (núcleo, ≈3–4 semanas)
-- [ ] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider, toggle.
-- [ ] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar.
+- [x] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider. *(toggle fica para depois)*
+- [ ] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(dentro do bloco e setas entre blocos feitos; falta selecionar vários blocos)*
 - [ ] **Slash menu** (`/`) para inserir qualquer bloco.
-- [ ] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
+- [x] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
 - [ ] Formatação inline (`⌘B/I/E`, links) e menu flutuante ao selecionar texto.
-- [ ] Arrastar blocos (handle `⋮⋮`), indentar/desindentar (Tab/Shift+Tab).
-- [ ] Undo/redo via Loro.
+- [ ] Arrastar blocos (handle `⋮⋮`), indentar/desindentar (Tab/Shift+Tab). *(indentar feito)*
+- [x] Undo/redo via Loro.
 
 ### Fase 3 — Code blocks de primeira classe (≈1–2 semanas)
 - [ ] Bloco de código com editor real: highlight tree-sitter, numeração de linhas, indentação automática.
@@ -174,8 +174,9 @@ Nada de copiar código ou assets proprietários.
 
 ## 7. Próximos passos imediatos
 
-Fases 0 e 1 concluídas. Próximos:
+Fases 0 e 1 concluídas; Fase 2 em andamento. Próximos:
 
-1. Repositório remoto, para a CI rodar.
-2. Fase 2: editor de blocos sobre Loro (começando pelo modelo de blocos em
-   `nebula-model`, testável sem UI).
+1. Slash menu (`/`).
+2. Formatação inline (negrito, itálico, código, links) com marcas do Loro.
+3. Arrastar blocos e selecionar vários blocos.
+4. Repositório remoto, para a CI rodar.

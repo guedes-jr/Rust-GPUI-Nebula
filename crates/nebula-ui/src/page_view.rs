@@ -12,7 +12,7 @@ use gpui_kit::{
     px,
 };
 use nebula_model::{PageId, PageMeta};
-use nebula_theme::{MONO_FONT, accent_gradient, color, palette::*};
+use nebula_theme::{accent_gradient, color, palette::*};
 
 use crate::{assets::LucideIcon, workspace::Workspace};
 
@@ -48,36 +48,28 @@ impl Workspace {
             .children_of(Some(page.id))
             .map(|child| child_page_card(child, cx))
             .collect();
-        let is_home = self.tree.roots().next().map(|root| root.id) == Some(id);
+        let editor = self.editors.get(&id).map(|open| open.editor.clone());
 
         let (scroll, column) = page_column("page-scroll");
         scroll
-            .child(
-                column
-                    .child(self.page_header(page))
-                    .map(|this| {
-                        if is_home {
-                            this.child(welcome())
-                        } else {
-                            this.child(empty_page_hint())
-                        }
-                    })
-                    .when(!children.is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(color(TEXT_FAINT))
-                                        .pb_1()
-                                        .child("Subpáginas"),
-                                )
-                                .children(children),
-                        )
-                    }),
-            )
+            .child(column.child(self.page_header(page)).children(editor).when(
+                !children.is_empty(),
+                |this| {
+                    this.child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(color(TEXT_FAINT))
+                                    .pb_1()
+                                    .child("Subpáginas"),
+                            )
+                            .children(children),
+                    )
+                },
+            ))
             .into_any_element()
     }
 
@@ -252,132 +244,6 @@ fn paragraph(text: &'static str) -> impl IntoElement {
         .text_color(color(TEXT_SECONDARY))
         .line_height(px(26.))
         .child(text)
-}
-
-fn empty_page_hint() -> impl IntoElement {
-    paragraph(
-        "Esta página ainda está vazia. O editor de blocos (texto, listas, código e imagens) chega na Fase 2.",
-    )
-}
-
-fn welcome() -> impl IntoElement {
-    v_flex()
-        .gap_5()
-        .child(paragraph(
-            "Bem-vindo ao Nebula. Organize as páginas na sidebar: arraste para mover, \
-             clique com o botão direito para renomear, favoritar ou mandar para a lixeira. \
-             Tudo é salvo automaticamente. Abaixo, uma prévia de como blocos de código vão ficar.",
-        ))
-        .child(code_preview())
-        .child(
-            h_flex()
-                .flex_wrap()
-                .gap_2()
-                .text_sm()
-                .text_color(color(TEXT_MUTED))
-                .child(shortcut("⌘N / Ctrl+N"))
-                .child("nova página")
-                .child(div().px_1().child("·"))
-                .child(shortcut("⌘\\ / Ctrl+\\"))
-                .child("sidebar")
-                .child(div().px_1().child("·"))
-                .child(shortcut("⌘[ ⌘] / Alt+← →"))
-                .child("voltar e avançar"),
-        )
-}
-
-fn shortcut(keys: &'static str) -> impl IntoElement {
-    div()
-        .px_1p5()
-        .py_0p5()
-        .rounded_sm()
-        .border_1()
-        .border_color(color(BORDER))
-        .bg(color(BG_ELEVATED))
-        .font_family(MONO_FONT)
-        .text_xs()
-        .text_color(color(TEXT_SECONDARY))
-        .child(keys)
-}
-
-/// Prévia estática de um bloco de código. O highlight de verdade (tree-sitter)
-/// chega na Fase 3; aqui só as cores do tema.
-fn code_preview() -> impl IntoElement {
-    const KEYWORD: u32 = ACCENT_VIOLET_SOFT;
-    const FUNCTION: u32 = ACCENT_BLUE_SOFT;
-    const STRING: u32 = 0x7DD3C0;
-    const COMMENT: u32 = TEXT_FAINT;
-
-    let line = |parts: &[(u32, &'static str)]| {
-        h_flex().children(
-            parts
-                .iter()
-                .map(|(fg, text)| div().text_color(color(*fg)).child(*text)),
-        )
-    };
-
-    v_flex()
-        .rounded_lg()
-        .border_1()
-        .border_color(color(BORDER))
-        .bg(color(BG_SURFACE))
-        .overflow_hidden()
-        .child(
-            h_flex()
-                .justify_between()
-                .px_3()
-                .py_1p5()
-                .border_b_1()
-                .border_color(color(BORDER_SUBTLE))
-                .text_xs()
-                .text_color(color(TEXT_MUTED))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .child(div().size(px(8.)).rounded_full().bg(accent_gradient()))
-                        .child("rust"),
-                )
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .child(Icon::new(IconName::Copy).xsmall())
-                        .child("Copiar"),
-                ),
-        )
-        .child(
-            v_flex()
-                .px_4()
-                .py_3()
-                .font_family(MONO_FONT)
-                .text_size(px(13.))
-                .line_height(px(21.))
-                .text_color(color(TEXT_PRIMARY))
-                .child(line(&[(COMMENT, "// Abre a janela principal do Nebula")]))
-                .child(line(&[
-                    (KEYWORD, "fn "),
-                    (FUNCTION, "main"),
-                    (TEXT_PRIMARY, "() {"),
-                ]))
-                .child(line(&[
-                    (TEXT_PRIMARY, "    gpui_kit::"),
-                    (FUNCTION, "application"),
-                    (TEXT_PRIMARY, "().run(|cx| {"),
-                ]))
-                .child(line(&[
-                    (TEXT_PRIMARY, "        nebula_theme::"),
-                    (FUNCTION, "init"),
-                    (TEXT_PRIMARY, "(cx);"),
-                ]))
-                .child(line(&[
-                    (TEXT_PRIMARY, "        "),
-                    (FUNCTION, "open_workspace"),
-                    (TEXT_PRIMARY, "(cx, "),
-                    (STRING, "\"Nebula\""),
-                    (TEXT_PRIMARY, ");"),
-                ]))
-                .child(line(&[(TEXT_PRIMARY, "    });")]))
-                .child(line(&[(TEXT_PRIMARY, "}")])),
-        )
 }
 
 fn child_page_card(page: &PageMeta, cx: &mut Context<Workspace>) -> AnyElement {

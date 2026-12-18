@@ -1,7 +1,7 @@
 //! Persistência do Nebula: um arquivo SQLite (modo WAL) por workspace.
 //!
-//! Fase 1 guarda só a árvore de páginas. O conteúdo (snapshots Loro), os assets
-//! e o índice FTS5 entram em migrações seguintes.
+//! Guarda a árvore de páginas, o conteúdo de cada página (snapshot Loro) e
+//! configurações. Os assets e o índice FTS5 entram em migrações seguintes.
 
 use std::path::{Path, PathBuf};
 
@@ -31,6 +31,13 @@ const MIGRATIONS: &[&str] = &[
     "CREATE TABLE settings (
         key   TEXT PRIMARY KEY NOT NULL,
         value TEXT NOT NULL
+    ) WITHOUT ROWID;",
+    // 3: conteúdo das páginas (snapshot Loro) e o texto puro, para a busca.
+    "CREATE TABLE page_content (
+        page_id    BLOB PRIMARY KEY NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+        snapshot   BLOB NOT NULL,
+        plain_text TEXT NOT NULL DEFAULT '',
+        updated_at INTEGER NOT NULL
     ) WITHOUT ROWID;",
 ];
 
@@ -211,6 +218,38 @@ impl Store {
         Ok(())
     }
 
+    /// Snapshot do conteúdo da página, se já foi gravado.
+    pub fn load_content(&self, id: PageId) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT snapshot FROM page_content WHERE page_id = ?1",
+                [id.as_bytes()],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Grava o conteúdo da página. A página precisa já existir em `pages`.
+    pub fn save_content(&mut self, id: PageId, snapshot: &[u8], plain_text: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO page_content (page_id, snapshot, plain_text, updated_at)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT (page_id) DO UPDATE SET
+                    snapshot = excluded.snapshot, plain_text = excluded.plain_text,
+                    updated_at = excluded.updated_at",
+                params![
+                    id.as_bytes(),
+                    snapshot,
+                    plain_text,
+                    nebula_model::now_millis()
+                ],
+            )
+            .context("gravando o conteúdo da página")?;
+        Ok(())
+    }
+
     /// Lê uma página pelo id.
     pub fn page_title(&self, id: PageId) -> Result<Option<String>> {
         Ok(self
@@ -279,6 +318,31 @@ mod tests {
         assert_eq!(store.load_tree().unwrap(), tree);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn content_is_saved_and_removed_with_the_page() {
+        let mut store = Store::open_in_memory().unwrap();
+        let mut tree = PageTree::starter();
+        store.save_tree(&tree).unwrap();
+        let guide = tree.roots().nth(1).unwrap().id;
+        let child = tree.children_of(Some(guide)).next().unwrap().id;
+        assert_eq!(store.load_content(child).unwrap(), None);
+
+        store.save_content(child, b"v1", "texto").unwrap();
+        store.save_content(child, b"v2", "texto novo").unwrap();
+        assert_eq!(
+            store.load_content(child).unwrap().as_deref(),
+            Some(&b"v2"[..])
+        );
+
+        tree.delete(guide).unwrap();
+        store.save_tree(&tree).unwrap();
+        assert_eq!(store.load_content(child).unwrap(), None);
+        assert!(
+            store.save_content(child, b"x", "").is_err(),
+            "página precisa existir"
+        );
     }
 
     #[test]

@@ -1,4 +1,7 @@
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use gpui_kit::{
     Action, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
@@ -14,7 +17,8 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use nebula_model::{PageId, PageTree, Placement};
+use nebula_editor::{EditorEvent, PageEditor};
+use nebula_model::{PageDoc, PageId, PageTree, Placement};
 use nebula_storage::Store;
 use nebula_theme::{color, palette::*};
 
@@ -48,6 +52,12 @@ const AUTOSAVE_DELAY: Duration = Duration::from_millis(400);
 /// Chave, em `settings`, das abas abertas.
 const TABS_SETTING: &str = "session.tabs";
 
+/// O editor de uma página aberta e a inscrição nos eventos dele.
+pub(crate) struct OpenEditor {
+    pub(crate) editor: Entity<PageEditor>,
+    _subscription: Subscription,
+}
+
 /// A view raiz da janela.
 pub struct Workspace {
     pub(crate) focus_handle: FocusHandle,
@@ -60,6 +70,10 @@ pub struct Workspace {
     save_task: Option<Task<()>>,
     pub(crate) save_error: Option<SharedString>,
     pub(crate) palette: Option<CommandPalette>,
+    /// Editores das páginas já abertas nesta sessão.
+    pub(crate) editors: HashMap<PageId, OpenEditor>,
+    /// Páginas com conteúdo ainda não gravado.
+    dirty_content: HashSet<PageId>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,7 +88,16 @@ impl Workspace {
         let tree = match store.load_tree() {
             Ok(tree) if store.is_new() && tree.is_empty() => {
                 let tree = PageTree::starter();
-                if let Err(error) = store.save_tree(&tree) {
+                let welcome = PageDoc::welcome();
+                let saved = store
+                    .save_tree(&tree)
+                    .and_then(|()| match tree.roots().next() {
+                        Some(home) => {
+                            store.save_content(home.id, &welcome.snapshot(), &welcome.plain_text())
+                        }
+                        None => Ok(()),
+                    });
+                if let Err(error) = saved {
                     save_error = Some(format!("Não foi possível salvar: {error:#}").into());
                 }
                 tree
@@ -114,6 +137,8 @@ impl Workspace {
             save_task: None,
             save_error,
             palette: None,
+            editors: HashMap::new(),
+            dirty_content: HashSet::new(),
             _subscriptions: subscriptions,
         };
         this.show_active(window, cx);
@@ -165,6 +190,7 @@ impl Workspace {
     /// árvore aberta até a página, e agenda a gravação da sessão.
     fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Route::Page(id)) = self.route() {
+            self.ensure_editor(id, window, cx);
             // Garante que a página fique visível na árvore.
             let ancestors: Vec<PageId> = self
                 .tree
@@ -220,6 +246,72 @@ impl Workspace {
         let fallback = self.first_page();
         if self.tabs.repair(&self.tree, fallback) {
             self.show_active(window, cx);
+        }
+    }
+
+    // Editores
+
+    /// Cria (na primeira vez) o editor da página, com o conteúdo gravado.
+    fn ensure_editor(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editors.contains_key(&id) {
+            return;
+        }
+        let doc = match self.store.load_content(id) {
+            Ok(Some(snapshot)) => match PageDoc::from_snapshot(&snapshot) {
+                Ok(doc) => doc,
+                Err(error) => {
+                    self.save_error = Some(format!("{error}").into());
+                    PageDoc::new()
+                }
+            },
+            Ok(None) => PageDoc::new(),
+            Err(error) => {
+                self.save_error = Some(format!("Não foi possível ler a página: {error:#}").into());
+                PageDoc::new()
+            }
+        };
+        let editor = cx.new(|cx| PageEditor::new(doc, window, cx));
+        let subscription = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
+            this.on_editor_event(id, *event, window, cx)
+        });
+        self.editors.insert(
+            id,
+            OpenEditor {
+                editor,
+                _subscription: subscription,
+            },
+        );
+    }
+
+    fn on_editor_event(
+        &mut self,
+        id: PageId,
+        event: EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::Changed => {
+                self.dirty_content.insert(id);
+                self.changed(cx);
+            }
+            EditorEvent::NavigateBack => self.go_back(&GoBack, window, cx),
+            EditorEvent::NavigateForward => self.go_forward(&GoForward, window, cx),
+            EditorEvent::FocusTitle => {
+                self.title_input.update(cx, |input, cx| {
+                    let end = input.value().len();
+                    input.focus(window, cx);
+                    input.set_selections(vec![(end..end, false)], cx);
+                });
+            }
+        }
+    }
+
+    /// Foca o começo do conteúdo da página.
+    fn focus_editor(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(open) = self.editors.get(&id) {
+            open.editor
+                .update(cx, |editor, cx| editor.focus_start(window, cx));
         }
     }
 
@@ -365,7 +457,7 @@ impl Workspace {
                     self.changed(cx);
                 }
             }
-            InputEvent::PressEnter { .. } => self.focus_handle.focus(window, cx),
+            InputEvent::PressEnter { .. } => self.focus_editor(id, window, cx),
             InputEvent::Focus | InputEvent::Blur => {}
         }
     }
@@ -404,6 +496,8 @@ impl Workspace {
         if let Ok(removed) = self.tree.delete(id) {
             for id in &removed {
                 self.expanded.remove(id);
+                self.editors.remove(id);
+                self.dirty_content.remove(id);
             }
             self.changed(cx);
             self.repair_tabs(window, cx);
@@ -434,10 +528,29 @@ impl Workspace {
             return;
         }
         let session = self.tabs.encode();
-        let error = self
+        // A árvore primeiro: o conteúdo referencia a página.
+        let mut result = self
             .store
             .save_tree(&self.tree)
-            .and_then(|()| self.store.set_setting(TABS_SETTING, &session))
+            .and_then(|()| self.store.set_setting(TABS_SETTING, &session));
+        for id in std::mem::take(&mut self.dirty_content) {
+            let Some(open) = self.editors.get(&id) else {
+                continue;
+            };
+            if self.tree.get(id).is_none() {
+                continue;
+            }
+            let (snapshot, text) = {
+                let editor = open.editor.read(cx);
+                (editor.snapshot(), editor.plain_text())
+            };
+            if let Err(error) = self.store.save_content(id, &snapshot, &text) {
+                // Fica pendente para a próxima tentativa.
+                self.dirty_content.insert(id);
+                result = result.and(Err(error));
+            }
+        }
+        let error = result
             .err()
             .map(|error| SharedString::from(format!("Não foi possível salvar: {error:#}")));
         if error.is_some() || self.save_error.is_some() {
@@ -1152,5 +1265,105 @@ mod tests {
         })
         .unwrap();
         assert!(!palette_open(cx, &workspace), "clicar fora fecha");
+    }
+
+    fn stored_text(
+        cx: &mut TestAppContext,
+        workspace: &Entity<Workspace>,
+        id: PageId,
+    ) -> Option<String> {
+        workspace.read_with(cx, |this, _| {
+            this.store
+                .load_content(id)
+                .unwrap()
+                .map(|snapshot| PageDoc::from_snapshot(&snapshot).unwrap().plain_text())
+        })
+    }
+
+    /// Cada passo numa atualização própria, para os eventos chegarem entre um
+    /// e outro: texto, ou uma tecla entre colchetes (`"[enter]"`).
+    fn steps(cx: &mut TestAppContext, window: WindowHandle<Root>, steps: &[&str]) {
+        for step in steps {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                match step.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
+                    Some(key) => window.press(key, cx),
+                    None => window.input(step, cx),
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui_kit::test]
+    async fn new_workspace_saves_the_welcome_page(cx: &mut TestAppContext) {
+        let (_, workspace) = open(cx);
+        let home = workspace.read_with(cx, |this, _| this.tree.roots().next().unwrap().id);
+        let text = stored_text(cx, &workspace, home).unwrap();
+        assert!(text.starts_with("Bem-vindo ao Nebula"), "{text}");
+    }
+
+    #[gpui_kit::test]
+    async fn writing_a_page_saves_its_content(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.new_page(None, window, cx)
+        });
+        steps(
+            cx,
+            window,
+            &["Notas", "[enter]", "primeiro bloco", "[enter]", "- item"],
+        );
+        let id = workspace.read_with(cx, |this, _| this.active_page().unwrap());
+        assert_eq!(
+            workspace.read_with(cx, |this, _| this.tree.get(id).unwrap().title.clone()),
+            "Notas",
+            "Enter no título passa para o conteúdo"
+        );
+        saved(cx, &workspace);
+        assert_eq!(
+            stored_text(cx, &workspace, id).as_deref(),
+            Some("primeiro bloco\nitem")
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn content_is_loaded_when_the_page_opens(cx: &mut TestAppContext) {
+        let tree = PageTree::starter();
+        let runbooks = tree.roots().nth(3).unwrap().id;
+        let mut store = Store::open_in_memory().unwrap();
+        store.save_tree(&tree).unwrap();
+        let doc = PageDoc::with_blocks(&[(nebula_model::BlockKind::Heading1, 0, "Deploy")]);
+        store
+            .save_content(runbooks, &doc.snapshot(), &doc.plain_text())
+            .unwrap();
+
+        let (window, workspace) = open_with(cx, store);
+        assert!(workspace.read_with(cx, |this, _| !this.editors.contains_key(&runbooks)));
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(runbooks, window, cx)
+        });
+        let text = workspace.read_with(cx, |this, cx| {
+            this.editors[&runbooks].editor.read(cx).plain_text()
+        });
+        assert_eq!(text, "Deploy");
+    }
+
+    #[gpui_kit::test]
+    async fn up_from_the_first_block_returns_to_the_title(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.new_page(None, window, cx)
+        });
+        steps(cx, window, &["[enter]", "texto", "[up]", "Título"]);
+        let (title, text) = workspace.read_with(cx, |this, cx| {
+            let id = this.active_page().unwrap();
+            (
+                this.tree.get(id).unwrap().title.clone(),
+                this.editors[&id].editor.read(cx).plain_text(),
+            )
+        });
+        assert_eq!((title.as_str(), text.as_str()), ("Título", "texto"));
     }
 }

@@ -1,8 +1,15 @@
 //! Modelo de dados do Nebula, independente de interface.
 //!
-//! Fase 1: a árvore de páginas e suas operações. Os blocos (sobre Loro) chegam na
-//! Fase 2; a persistência fica no crate `nebula-storage`.
+//! - [`PageTree`]: a árvore de páginas e suas operações.
+//! - [`PageDoc`]: o conteúdo de uma página, uma lista de blocos sobre Loro.
+//!
+//! A persistência fica no crate `nebula-storage`.
 
+mod block;
 mod page;
+
+pub use block::{
+    Block, BlockId, BlockKind, DocError, DocResult, MAX_INDENT, PageDoc, markdown_shortcut,
+};
 
 pub use page::{PageId, PageMeta, PageTree, Placement, TreeError, Uuid, now_millis};

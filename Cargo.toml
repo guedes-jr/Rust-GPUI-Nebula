@@ -18,7 +18,8 @@ nebula-theme = { path = "crates/nebula-theme" }
 nebula-ui = { path = "crates/nebula-ui" }
 nebula-model = { path = "crates/nebula-model" }
 nebula-storage = { path = "crates/nebula-storage" }
-# nebula-editor, -search e -io entram aqui quando forem usados.
+nebula-editor = { path = "crates/nebula-editor" }
+# nebula-search e -io entram aqui quando forem usados.
 
 # Utilitários
 anyhow = "1"

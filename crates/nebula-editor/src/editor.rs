@@ -1,0 +1,1044 @@
+use std::collections::HashMap;
+
+use gpui_kit::{
+    AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, TestSupportExt as _, Window,
+    component::{
+        Icon, IconName, Sizable, h_flex,
+        input::{
+            Backspace, Enter, Indent, IndentInline, InputEvent, MoveDown, MoveLeft, MoveRight,
+            MoveUp, Outdent, OutdentInline, Redo, Textarea, TextareaState, Undo,
+        },
+        v_flex,
+    },
+    div,
+    prelude::*,
+    px,
+};
+use nebula_model::{Block, BlockId, BlockKind, PageDoc, markdown_shortcut};
+use nebula_theme::{MONO_FONT, accent_gradient, color, palette::*};
+
+/// Recuo por nível de indentação.
+const INDENT_WIDTH: f32 = 24.;
+/// Padding horizontal que o campo de texto mantém no tamanho XSmall.
+const TEXTAREA_INSET: f32 = 4.;
+/// Linhas máximas de um bloco (na prática, sem limite).
+const MAX_ROWS: usize = 100_000;
+
+/// O que o editor avisa a quem o hospeda.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    /// O conteúdo mudou: grave quando puder.
+    Changed,
+    /// ⌘[ / ⌘] dentro de um bloco: o campo de texto usaria para indentar texto,
+    /// mas no Nebula são voltar/avançar.
+    NavigateBack,
+    NavigateForward,
+    /// ↑ no primeiro bloco: o foco sobe para o título da página.
+    FocusTitle,
+}
+
+struct Row {
+    block: Block,
+    input: Entity<TextareaState>,
+    _subscription: Subscription,
+}
+
+/// Editor de blocos de uma página.
+pub struct PageEditor {
+    doc: PageDoc,
+    rows: Vec<Row>,
+    focused: Option<BlockId>,
+}
+
+impl EventEmitter<EditorEvent> for PageEditor {}
+
+impl PageEditor {
+    pub fn new(doc: PageDoc, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut this = Self {
+            doc,
+            rows: Vec::new(),
+            focused: None,
+        };
+        this.sync(window, cx);
+        this
+    }
+
+    pub fn doc(&self) -> &PageDoc {
+        &self.doc
+    }
+
+    /// Estado para gravar.
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.doc.snapshot()
+    }
+
+    pub fn plain_text(&self) -> String {
+        self.doc.plain_text()
+    }
+
+    /// Bloco com o foco, se algum.
+    pub fn focused_block(&self) -> Option<BlockId> {
+        self.focused
+    }
+
+    /// Foca o começo do primeiro bloco de texto.
+    pub fn focus_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self.text_rows().next().map(|row| row.block.id);
+        if let Some(id) = first {
+            self.focus_block(id, Some(0), window, cx);
+        }
+    }
+
+    fn text_rows(&self) -> impl Iterator<Item = &Row> {
+        self.rows.iter().filter(|row| row.block.kind.has_text())
+    }
+
+    fn row(&self, id: BlockId) -> Option<&Row> {
+        self.rows.iter().find(|row| row.block.id == id)
+    }
+
+    fn row_index(&self, id: BlockId) -> Option<usize> {
+        self.rows.iter().position(|row| row.block.id == id)
+    }
+
+    /// Refaz as linhas a partir do documento, reaproveitando os campos dos
+    /// blocos que continuam.
+    fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut old: HashMap<BlockId, Row> =
+            self.rows.drain(..).map(|row| (row.block.id, row)).collect();
+        let blocks = self.doc.blocks();
+        let mut rows = Vec::with_capacity(blocks.len());
+        for block in blocks {
+            let row = match old.remove(&block.id) {
+                Some(mut row) => {
+                    if row.input.read(cx).value().as_ref() != block.text {
+                        let text = block.text.clone();
+                        row.input
+                            .update(cx, |input, cx| input.set_value(text, window, cx));
+                    }
+                    if row.block.kind != block.kind {
+                        let placeholder = placeholder(block.kind, self.focused == Some(block.id));
+                        row.input.update(cx, |input, cx| {
+                            input.set_placeholder(placeholder, window, cx)
+                        });
+                    }
+                    row.block = block;
+                    row
+                }
+                None => Self::make_row(block, window, cx),
+            };
+            rows.push(row);
+        }
+        self.rows = rows;
+        if self.focused.is_some_and(|id| self.row(id).is_none()) {
+            self.focused = None;
+        }
+        cx.notify();
+    }
+
+    fn make_row(block: Block, window: &mut Window, cx: &mut Context<Self>) -> Row {
+        let text = block.text.clone();
+        let kind = block.kind;
+        let input = cx.new(|cx| {
+            let mut state = TextareaState::new(window, cx)
+                .auto_grow(1, MAX_ROWS)
+                .soft_wrap(true)
+                .placeholder(placeholder(kind, false));
+            state.set_value(text, window, cx);
+            state
+        });
+        let id = block.id;
+        let subscription =
+            cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+                this.on_input_event(id, input, event, window, cx)
+            });
+        Row {
+            block,
+            input,
+            _subscription: subscription,
+        }
+    }
+
+    fn on_input_event(
+        &mut self,
+        id: BlockId,
+        input: &Entity<TextareaState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            InputEvent::Change => {
+                let value = input.read(cx).value().to_string();
+                self.text_changed(id, value, window, cx);
+            }
+            InputEvent::Focus => {
+                self.focused = Some(id);
+                self.update_placeholder(id, true, window, cx);
+            }
+            InputEvent::Blur => {
+                if self.focused == Some(id) {
+                    self.focused = None;
+                }
+                self.update_placeholder(id, false, window, cx);
+            }
+            InputEvent::PressEnter { .. } => {}
+        }
+    }
+
+    fn update_placeholder(
+        &mut self,
+        id: BlockId,
+        focused: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(row) = self.row(id) {
+            let text = placeholder(row.block.kind, focused);
+            row.input
+                .update(cx, |input, cx| input.set_placeholder(text, window, cx));
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        cx.emit(EditorEvent::Changed);
+        cx.notify();
+    }
+
+    fn text_changed(
+        &mut self,
+        id: BlockId,
+        value: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.row_index(id) else {
+            return;
+        };
+        if self.rows[index].block.text == value {
+            return;
+        }
+
+        // Atalhos Markdown no começo de um parágrafo: "## ", "- ", "[] "…
+        // Blocos de código e divisórias só com o atalho sozinho no bloco.
+        if self.rows[index].block.kind == BlockKind::Paragraph
+            && let Some((kind, prefix, checked)) = markdown_shortcut(&value)
+            && (!matches!(kind, BlockKind::Code | BlockKind::Divider) || value.len() == prefix)
+        {
+            self.doc.checkpoint();
+            let mut focus = id;
+            let result = self
+                .doc
+                .set_text(id, &value[prefix..])
+                .and_then(|()| self.doc.set_kind(id, kind))
+                .and_then(|()| {
+                    if checked {
+                        self.doc.set_checked(id, true)
+                    } else {
+                        Ok(())
+                    }
+                })
+                .and_then(|()| {
+                    if kind == BlockKind::Divider {
+                        focus = self.doc.insert_after(id, BlockKind::Paragraph, "")?;
+                    }
+                    Ok(())
+                });
+            self.doc.checkpoint();
+            if result.is_ok() {
+                self.sync(window, cx);
+                self.focus_block(focus, Some(0), window, cx);
+                self.changed(cx);
+            }
+            return;
+        }
+
+        if self.doc.set_text(id, &value).is_ok() {
+            self.rows[index].block.text = value;
+            self.changed(cx);
+        }
+    }
+
+    /// Foca o bloco com o cursor em `offset` (UTF-8), ou no fim com `None`.
+    fn focus_block(
+        &mut self,
+        id: BlockId,
+        offset: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let len = row.block.text.len();
+        let offset = offset.unwrap_or(len).min(len);
+        row.input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.set_selections(vec![(offset..offset, false)], cx);
+        });
+        self.focused = Some(id);
+    }
+
+    /// Bloco de texto vizinho (`-1` acima, `1` abaixo), pulando divisórias.
+    fn neighbor(&self, id: BlockId, direction: isize) -> Option<BlockId> {
+        let index = self.row_index(id)? as isize;
+        let mut next = index + direction;
+        while next >= 0 && (next as usize) < self.rows.len() {
+            let row = &self.rows[next as usize];
+            if row.block.kind.has_text() {
+                return Some(row.block.id);
+            }
+            next += direction;
+        }
+        None
+    }
+
+    // Teclas
+
+    fn on_enter(
+        &mut self,
+        id: BlockId,
+        action: &Enter,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let block = row.block.clone();
+        // Shift+Enter quebra a linha dentro do bloco; em código, Enter também.
+        if action.shift || action.secondary || block.kind == BlockKind::Code {
+            return;
+        }
+        cx.stop_propagation();
+
+        if block.kind.is_list() && block.text.is_empty() {
+            // Enter num item vazio sai da lista (ou de um nível dela).
+            let result = if block.indent > 0 {
+                self.doc.indent(id, -1).map(|_| ())
+            } else {
+                self.doc.set_kind(id, BlockKind::Paragraph)
+            };
+            if result.is_ok() {
+                self.sync(window, cx);
+                self.focus_block(id, Some(0), window, cx);
+                self.changed(cx);
+            }
+            return;
+        }
+
+        let range = row.input.read(cx).selected_range();
+        self.doc.checkpoint();
+        if !range.is_empty() {
+            let mut text = block.text.clone();
+            text.replace_range(range.clone(), "");
+            if self.doc.set_text(id, &text).is_err() {
+                return;
+            }
+        }
+        if let Ok(target) = self.doc.split(id, range.start) {
+            self.doc.checkpoint();
+            self.sync(window, cx);
+            self.focus_block(target, Some(0), window, cx);
+            self.changed(cx);
+        }
+    }
+
+    fn on_backspace(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let range = row.input.read(cx).selected_range();
+        if !range.is_empty() || range.start > 0 {
+            return;
+        }
+        cx.stop_propagation();
+        let block = row.block.clone();
+
+        self.doc.checkpoint();
+        // No começo de um bloco: primeiro vira parágrafo, depois desindenta,
+        // e só então junta com o de cima.
+        let focus = if block.kind != BlockKind::Paragraph {
+            self.doc
+                .set_kind(id, BlockKind::Paragraph)
+                .ok()
+                .map(|()| (id, 0))
+        } else if block.indent > 0 {
+            self.doc.indent(id, -1).ok().map(|_| (id, 0))
+        } else {
+            self.doc.merge_with_previous(id).ok().flatten()
+        };
+        self.doc.checkpoint();
+        if let Some((target, offset)) = focus {
+            self.sync(window, cx);
+            self.focus_block(target, Some(offset), window, cx);
+            self.changed(cx);
+        }
+    }
+
+    fn on_indent(&mut self, id: BlockId, delta: i8, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        if row.block.kind == BlockKind::Code {
+            return; // Tab indenta o código.
+        }
+        cx.stop_propagation();
+        let cursor = row.input.read(cx).selected_range().start;
+        if self.doc.indent(id, delta).unwrap_or(false) {
+            self.sync(window, cx);
+            self.focus_block(id, Some(cursor), window, cx);
+            self.changed(cx);
+        }
+    }
+
+    /// ↑/← no começo e ↓/→ no fim levam ao bloco vizinho.
+    fn on_vertical(
+        &mut self,
+        id: BlockId,
+        direction: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let input = row.input.read(cx);
+        let cursor = input.cursor();
+        let map = input.display_map();
+        let row_of_cursor = map.offset_to_display_row(cursor, false);
+        let at_edge = if direction < 0 {
+            row_of_cursor == 0
+        } else {
+            row_of_cursor + 1 >= map.display_row_count()
+        };
+        if !at_edge || !input.selected_range().is_empty() {
+            return;
+        }
+        self.leave_block(id, direction, window, cx);
+    }
+
+    fn on_horizontal(
+        &mut self,
+        id: BlockId,
+        direction: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let range = row.input.read(cx).selected_range();
+        let at_edge = if direction < 0 {
+            range.end == 0
+        } else {
+            range.start == row.block.text.len()
+        };
+        if range.is_empty() && at_edge {
+            self.leave_block(id, direction, window, cx);
+        }
+    }
+
+    fn leave_block(
+        &mut self,
+        id: BlockId,
+        direction: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.neighbor(id, direction) {
+            Some(next) => {
+                cx.stop_propagation();
+                let offset = if direction < 0 { None } else { Some(0) };
+                self.focus_block(next, offset, window, cx);
+            }
+            None if direction < 0 => {
+                cx.stop_propagation();
+                cx.emit(EditorEvent::FocusTitle);
+            }
+            None => {}
+        }
+    }
+
+    fn undo_or_redo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        let focused = self.focused;
+        let changed = if redo {
+            self.doc.redo()
+        } else {
+            self.doc.undo()
+        };
+        if !changed {
+            return;
+        }
+        self.sync(window, cx);
+        let target = focused
+            .filter(|id| self.row(*id).is_some_and(|row| row.block.kind.has_text()))
+            .or_else(|| self.text_rows().last().map(|row| row.block.id));
+        if let Some(target) = target {
+            self.focus_block(target, None, window, cx);
+        }
+        self.changed(cx);
+    }
+
+    pub(crate) fn toggle_checked(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        let checked = self.row(id).is_some_and(|row| row.block.checked);
+        if self.doc.set_checked(id, !checked).is_ok() {
+            if let Some(index) = self.row_index(id) {
+                self.rows[index].block.checked = !checked;
+            }
+            self.changed(cx);
+        }
+    }
+
+    // Render
+
+    fn render_row(&self, index: usize, number: Option<u32>, cx: &mut Context<Self>) -> AnyElement {
+        let row = &self.rows[index];
+        let block = &row.block;
+        let id = block.id;
+        let indent = px(block.indent as f32 * INDENT_WIDTH);
+
+        if block.kind == BlockKind::Divider {
+            return div()
+                .id(("block", index))
+                .test_support()
+                .pl(indent)
+                .py_3()
+                .child(div().h(px(1.)).w_full().bg(color(BORDER)))
+                .into_any_element();
+        }
+
+        let style = TextStyle::of(block.kind);
+        // XSmall é o menor padding interno do campo (4px dos lados, 0 em cima e
+        // embaixo); a margem negativa alinha o texto com o título da página.
+        let text = Textarea::new(&row.input)
+            .appearance(false)
+            .xsmall()
+            .p_0()
+            .w_full()
+            .text_size(px(style.size))
+            .line_height(px(style.line_height))
+            .font_weight(style.weight)
+            .text_color(color(if block.checked {
+                TEXT_FAINT
+            } else {
+                style.color
+            }))
+            .when(block.kind == BlockKind::Code, |this| {
+                this.font_family(MONO_FONT)
+            });
+
+        let marker: Option<AnyElement> = match block.kind {
+            BlockKind::Bullet => Some(
+                marker_box(style.line_height)
+                    .text_color(color(TEXT_MUTED))
+                    .child(["•", "◦", "▪"][block.indent as usize % 3])
+                    .into_any_element(),
+            ),
+            BlockKind::Numbered => Some(
+                marker_box(style.line_height)
+                    .text_color(color(TEXT_MUTED))
+                    .child(format!("{}.", number.unwrap_or(1)))
+                    .into_any_element(),
+            ),
+            BlockKind::Todo => Some(
+                marker_box(style.line_height)
+                    .child(
+                        div()
+                            .id(("todo", index))
+                            .test_support()
+                            .size(px(16.))
+                            .rounded(px(4.))
+                            .border_1()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .map(|this| {
+                                if block.checked {
+                                    this.border_color(color(ACCENT_VIOLET))
+                                        .bg(accent_gradient())
+                                        .text_color(gpui_kit::white())
+                                        .child(Icon::new(IconName::Check).xsmall())
+                                } else {
+                                    this.border_color(color(BORDER_STRONG))
+                                        .hover(|style| style.border_color(color(ACCENT_VIOLET)))
+                                }
+                            })
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.toggle_checked(id, cx)),
+                            ),
+                    )
+                    .into_any_element(),
+            ),
+            _ => None,
+        };
+
+        let content = div().flex_1().min_w_0().ml(px(-TEXTAREA_INSET)).child(text);
+        let body: AnyElement = match block.kind {
+            BlockKind::Quote => h_flex()
+                .flex_1()
+                .items_stretch()
+                .gap_3()
+                .child(
+                    div()
+                        .w(px(3.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(accent_gradient()),
+                )
+                .child(content)
+                .into_any_element(),
+            BlockKind::Callout => h_flex()
+                .flex_1()
+                .items_start()
+                .gap_3()
+                .px_4()
+                .py_3()
+                .rounded_md()
+                .bg(color(BG_SURFACE))
+                .border_1()
+                .border_color(color(BORDER_SUBTLE))
+                .child(
+                    div()
+                        .h(px(style.line_height))
+                        .flex()
+                        .items_center()
+                        .child("💡"),
+                )
+                .child(content)
+                .into_any_element(),
+            BlockKind::Code => v_flex()
+                .flex_1()
+                .min_w_0()
+                .rounded_lg()
+                .border_1()
+                .border_color(color(BORDER))
+                .bg(color(BG_SURFACE))
+                .overflow_hidden()
+                .child(
+                    h_flex()
+                        .px_3()
+                        .py_1p5()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(color(BORDER_SUBTLE))
+                        .text_xs()
+                        .text_color(color(TEXT_MUTED))
+                        .child(div().size(px(8.)).rounded_full().bg(accent_gradient()))
+                        .child(if block.lang.is_empty() {
+                            SharedString::from("código")
+                        } else {
+                            SharedString::from(block.lang.clone())
+                        }),
+                )
+                .child(div().px_4().py_3().child(content))
+                .into_any_element(),
+            _ => content.into_any_element(),
+        };
+
+        h_flex()
+            .id(("block", index))
+            .test_support()
+            .w_full()
+            .items_start()
+            .pl(indent)
+            .py_0p5()
+            .pt(px(2. + style.space_above))
+            .gap_1()
+            .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
+                this.on_enter(id, action, window, cx)
+            }))
+            .capture_action(
+                cx.listener(move |this, _: &Backspace, window, cx| {
+                    this.on_backspace(id, window, cx)
+                }),
+            )
+            .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                this.on_indent(id, 1, window, cx)
+            }))
+            .capture_action(cx.listener(move |this, _: &OutdentInline, window, cx| {
+                this.on_indent(id, -1, window, cx)
+            }))
+            .capture_action(cx.listener(|_, _: &Indent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(EditorEvent::NavigateForward);
+            }))
+            .capture_action(cx.listener(|_, _: &Outdent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(EditorEvent::NavigateBack);
+            }))
+            .capture_action(
+                cx.listener(move |this, _: &MoveUp, window, cx| {
+                    this.on_vertical(id, -1, window, cx)
+                }),
+            )
+            .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
+                this.on_vertical(id, 1, window, cx)
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveLeft, window, cx| {
+                this.on_horizontal(id, -1, window, cx)
+            }))
+            .capture_action(cx.listener(move |this, _: &MoveRight, window, cx| {
+                this.on_horizontal(id, 1, window, cx)
+            }))
+            .children(marker)
+            .child(body)
+            .into_any_element()
+    }
+}
+
+impl Render for PageEditor {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Numeração das listas: conta por nível; outro tipo de bloco no mesmo
+        // nível (ou acima) recomeça a contagem.
+        let mut counters: Vec<u32> = Vec::new();
+        let numbers: Vec<Option<u32>> = self
+            .rows
+            .iter()
+            .map(|row| {
+                let level = row.block.indent as usize;
+                if row.block.kind == BlockKind::Numbered {
+                    counters.truncate(level + 1);
+                    counters.resize(level + 1, 0);
+                    counters[level] += 1;
+                    Some(counters[level])
+                } else {
+                    counters.truncate(level);
+                    None
+                }
+            })
+            .collect();
+
+        let rows: Vec<AnyElement> = (0..self.rows.len())
+            .map(|index| self.render_row(index, numbers[index], cx))
+            .collect();
+
+        v_flex()
+            .id("page-editor")
+            .test_support()
+            .key_context("PageEditor")
+            .w_full()
+            .capture_action(
+                cx.listener(|this, _: &Undo, window, cx| this.undo_or_redo(false, window, cx)),
+            )
+            .capture_action(
+                cx.listener(|this, _: &Redo, window, cx| this.undo_or_redo(true, window, cx)),
+            )
+            .children(rows)
+    }
+}
+
+fn marker_box(line_height: f32) -> gpui_kit::Div {
+    div()
+        .w(px(22.))
+        .h(px(line_height))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+}
+
+/// Tipografia de cada tipo de bloco.
+struct TextStyle {
+    size: f32,
+    line_height: f32,
+    weight: FontWeight,
+    color: u32,
+    space_above: f32,
+}
+
+impl TextStyle {
+    fn of(kind: BlockKind) -> Self {
+        let body = Self {
+            size: 15.,
+            line_height: 26.,
+            weight: FontWeight::NORMAL,
+            color: TEXT_PRIMARY,
+            space_above: 0.,
+        };
+        match kind {
+            BlockKind::Heading1 => Self {
+                size: 30.,
+                line_height: 38.,
+                weight: FontWeight::BOLD,
+                space_above: 18.,
+                ..body
+            },
+            BlockKind::Heading2 => Self {
+                size: 23.,
+                line_height: 31.,
+                weight: FontWeight::SEMIBOLD,
+                space_above: 14.,
+                ..body
+            },
+            BlockKind::Heading3 => Self {
+                size: 18.,
+                line_height: 27.,
+                weight: FontWeight::SEMIBOLD,
+                space_above: 8.,
+                ..body
+            },
+            BlockKind::Quote => Self {
+                color: TEXT_SECONDARY,
+                ..body
+            },
+            BlockKind::Code => Self {
+                size: 13.,
+                line_height: 21.,
+                space_above: 4.,
+                ..body
+            },
+            _ => body,
+        }
+    }
+}
+
+/// Texto de ajuda de um bloco vazio. Parágrafos só mostram com o foco, para a
+/// página não ficar cheia de dicas.
+fn placeholder(kind: BlockKind, focused: bool) -> &'static str {
+    match kind {
+        BlockKind::Heading1 => "Título 1",
+        BlockKind::Heading2 => "Título 2",
+        BlockKind::Heading3 => "Título 3",
+        BlockKind::Bullet | BlockKind::Numbered => "Item",
+        BlockKind::Todo => "Tarefa",
+        BlockKind::Quote => "Citação",
+        BlockKind::Callout => "Destaque",
+        BlockKind::Code => "Código",
+        BlockKind::Paragraph if focused => "Escreva, ou use # - 1. [] > ``` --- para formatar",
+        BlockKind::Paragraph | BlockKind::Divider => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, WindowHandle, base::Root, size, test::TestWindowExt as _};
+
+    fn open(cx: &mut TestAppContext, doc: PageDoc) -> (WindowHandle<Root>, Entity<PageEditor>) {
+        cx.update(gpui_kit::init);
+        let mut editor = None;
+        let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
+            let view = cx.new(|cx| PageEditor::new(doc, window, cx));
+            editor = Some(view.clone());
+            Root::new(view, window, cx)
+        });
+        let editor = editor.unwrap();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            editor.update(cx, |editor, cx| editor.focus_start(window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        (window, editor)
+    }
+
+    /// Digita `text` e aperta `keys` em ordem; cada item é texto ou uma tecla
+    /// entre colchetes, como `"[enter]"`.
+    fn type_keys(cx: &mut TestAppContext, window: WindowHandle<Root>, steps: &[&str]) {
+        for step in steps {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                match step.strip_prefix('[').and_then(|key| key.strip_suffix(']')) {
+                    Some(key) => window.press(key, cx),
+                    None => window.input(step, cx),
+                }
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    fn blocks(
+        cx: &mut TestAppContext,
+        editor: &Entity<PageEditor>,
+    ) -> Vec<(BlockKind, u8, String)> {
+        editor.read_with(cx, |editor, _| {
+            editor
+                .doc()
+                .blocks()
+                .into_iter()
+                .map(|block| (block.kind, block.indent, block.text))
+                .collect()
+        })
+    }
+
+    fn p(text: &str) -> (BlockKind, u8, String) {
+        (BlockKind::Paragraph, 0, text.into())
+    }
+
+    #[gpui_kit::test]
+    async fn typing_and_enter_create_blocks(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(
+            cx,
+            window,
+            &["Primeira linha", "[enter]", "Segunda", "[enter]", "[enter]"],
+        );
+        assert_eq!(
+            blocks(cx, &editor),
+            [p("Primeira linha"), p("Segunda"), p(""), p("")]
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn enter_in_the_middle_splits_the_text(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(
+            cx,
+            window,
+            &[
+                "olámundo",
+                "[left]",
+                "[left]",
+                "[left]",
+                "[left]",
+                "[left]",
+                "[enter]",
+            ],
+        );
+        assert_eq!(blocks(cx, &editor), [p("olá"), p("mundo")]);
+        // O cursor fica no começo do bloco novo: Backspace junta de volta.
+        type_keys(cx, window, &["[backspace]"]);
+        assert_eq!(blocks(cx, &editor), [p("olámundo")]);
+    }
+
+    #[gpui_kit::test]
+    async fn markdown_shortcuts_change_the_block_kind(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(
+            cx,
+            window,
+            &[
+                "## ",
+                "Instalação",
+                "[enter]",
+                "- ",
+                "um",
+                "[enter]",
+                "dois",
+            ],
+        );
+        assert_eq!(
+            blocks(cx, &editor),
+            [
+                (BlockKind::Heading2, 0, "Instalação".into()),
+                (BlockKind::Bullet, 0, "um".into()),
+                (BlockKind::Bullet, 0, "dois".into()),
+            ]
+        );
+        // Enter num item vazio sai da lista.
+        type_keys(cx, window, &["[enter]", "[enter]", "fim"]);
+        assert_eq!(blocks(cx, &editor).last(), Some(&p("fim")));
+    }
+
+    #[gpui_kit::test]
+    async fn divider_shortcut_inserts_a_divider_and_moves_on(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["---", "depois"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [(BlockKind::Divider, 0, String::new()), p("depois")]
+        );
+        // Backspace no começo do bloco depois da divisória apaga a divisória.
+        type_keys(cx, window, &["[home]", "[cmd-left]", "[backspace]"]);
+        assert_eq!(blocks(cx, &editor), [p("depois")]);
+    }
+
+    #[gpui_kit::test]
+    async fn tab_indents_lists_and_backspace_unwinds(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["- ", "pai", "[enter]", "[tab]", "filho"]);
+        assert_eq!(
+            blocks(cx, &editor)[1],
+            (BlockKind::Bullet, 1, "filho".into())
+        );
+        type_keys(cx, window, &["[shift-tab]"]);
+        assert_eq!(blocks(cx, &editor)[1].1, 0);
+        type_keys(cx, window, &["[tab]", "[cmd-left]", "[backspace]"]);
+        assert_eq!(
+            blocks(cx, &editor)[1],
+            (BlockKind::Paragraph, 1, "filho".into()),
+            "vira parágrafo"
+        );
+        type_keys(cx, window, &["[backspace]"]);
+        assert_eq!(blocks(cx, &editor)[1], p("filho"), "desindenta");
+        type_keys(cx, window, &["[backspace]"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [(BlockKind::Bullet, 0, "paifilho".into())],
+            "junta"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn undo_and_redo_go_through_the_document(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["abc", "[enter]", "def"]);
+        assert_eq!(blocks(cx, &editor), [p("abc"), p("def")]);
+        type_keys(cx, window, &["[cmd-z]"]);
+        assert_eq!(blocks(cx, &editor), [p("abc"), p("")]);
+        type_keys(cx, window, &["[cmd-z]"]);
+        assert_eq!(blocks(cx, &editor), [p("abc")]);
+        type_keys(cx, window, &["[cmd-shift-z]"]);
+        assert_eq!(blocks(cx, &editor), [p("abc"), p("")]);
+    }
+
+    #[gpui_kit::test]
+    async fn arrows_move_between_blocks(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "um"),
+            (BlockKind::Divider, 0, ""),
+            (BlockKind::Paragraph, 0, "dois"),
+        ]);
+        let ids: Vec<BlockId> = doc.blocks().iter().map(|block| block.id).collect();
+        let (window, editor) = open(cx, doc);
+        let focused =
+            |cx: &mut TestAppContext| editor.read_with(cx, |editor, _| editor.focused_block());
+        assert_eq!(focused(cx), Some(ids[0]));
+        type_keys(cx, window, &["[down]"]);
+        assert_eq!(focused(cx), Some(ids[2]), "pula a divisória");
+        type_keys(cx, window, &["[up]"]);
+        assert_eq!(focused(cx), Some(ids[0]));
+        type_keys(cx, window, &["[right]"]);
+        assert_eq!(
+            focused(cx),
+            Some(ids[2]),
+            "↑ põe o cursor no fim; → no fim passa para o próximo"
+        );
+        type_keys(cx, window, &["X"]);
+        assert_eq!(blocks(cx, &editor)[2], p("Xdois"));
+    }
+
+    #[gpui_kit::test]
+    async fn up_in_the_first_block_asks_for_the_title(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
+                seen.borrow_mut().push(*event)
+            })
+            .detach()
+        });
+        type_keys(cx, window, &["[up]", "x"]);
+        assert!(events.borrow().contains(&EditorEvent::FocusTitle));
+        assert!(events.borrow().contains(&EditorEvent::Changed));
+    }
+
+    #[gpui_kit::test]
+    async fn clicking_a_checkbox_toggles_the_task(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[(BlockKind::Todo, 0, "revisar PR")]);
+        let id = doc.blocks()[0].id;
+        let (window, editor) = open(cx, doc);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("todo", 0usize), cx);
+        })
+        .unwrap();
+        assert!(editor.read_with(cx, |editor, _| editor.doc().block(id).unwrap().checked));
+    }
+}

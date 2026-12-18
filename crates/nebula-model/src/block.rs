@@ -1,0 +1,923 @@
+//! Conteúdo de uma página: uma lista de blocos sobre um documento Loro.
+//!
+//! A página é uma **lista plana** de blocos, cada um com um nível de
+//! indentação. Listas aninhadas (e, depois, os filhos de um toggle) são blocos
+//! com indentação maior logo abaixo do pai. Isso deixa o editor simples
+//! (seleção, setas e arrastar andam numa lista só) e segue sendo um CRDT: o
+//! Loro mescla edições concorrentes quando o sync existir.
+//!
+//! Esquema no Loro: `blocks` é uma `LoroMovableList` de `LoroMap`, cada um com
+//! `id` (texto), `kind` (texto), `indent` (inteiro), `checked` (booleano),
+//! `lang` (texto) e `text` (`LoroText`, que depois recebe as marcas inline).
+//!
+//! As posições de texto são offsets UTF-8 (bytes), como no campo de texto.
+
+use std::fmt;
+
+use loro::{
+    Container, ExportMode, LoroDoc, LoroMap, LoroMovableList, LoroText, LoroValue, UndoManager,
+    ValueOrContainer,
+};
+use uuid::Uuid;
+
+/// Indentação máxima de um bloco.
+pub const MAX_INDENT: u8 = 8;
+/// Tempo em que edições seguidas viram um passo só de desfazer, em ms.
+const UNDO_MERGE_INTERVAL_MS: i64 = 600;
+
+/// Identificador de bloco, estável entre edições e dispositivos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlockId(pub Uuid);
+
+impl BlockId {
+    pub fn new() -> Self {
+        Self(Uuid::now_v7())
+    }
+}
+
+impl Default for BlockId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for BlockId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// Tipo de bloco.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockKind {
+    Paragraph,
+    Heading1,
+    Heading2,
+    Heading3,
+    Bullet,
+    Numbered,
+    Todo,
+    Quote,
+    Callout,
+    Code,
+    Divider,
+}
+
+impl BlockKind {
+    pub const ALL: [BlockKind; 11] = [
+        BlockKind::Paragraph,
+        BlockKind::Heading1,
+        BlockKind::Heading2,
+        BlockKind::Heading3,
+        BlockKind::Bullet,
+        BlockKind::Numbered,
+        BlockKind::Todo,
+        BlockKind::Quote,
+        BlockKind::Callout,
+        BlockKind::Code,
+        BlockKind::Divider,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            BlockKind::Paragraph => "paragraph",
+            BlockKind::Heading1 => "h1",
+            BlockKind::Heading2 => "h2",
+            BlockKind::Heading3 => "h3",
+            BlockKind::Bullet => "bullet",
+            BlockKind::Numbered => "numbered",
+            BlockKind::Todo => "todo",
+            BlockKind::Quote => "quote",
+            BlockKind::Callout => "callout",
+            BlockKind::Code => "code",
+            BlockKind::Divider => "divider",
+        }
+    }
+
+    /// Tipos desconhecidos (de uma versão mais nova) viram parágrafo.
+    pub fn parse(text: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|kind| kind.as_str() == text)
+            .unwrap_or(BlockKind::Paragraph)
+    }
+
+    /// Itens de lista: Enter continua a lista, e Enter num item vazio sai dela.
+    pub fn is_list(self) -> bool {
+        matches!(
+            self,
+            BlockKind::Bullet | BlockKind::Numbered | BlockKind::Todo
+        )
+    }
+
+    pub fn is_heading(self) -> bool {
+        matches!(
+            self,
+            BlockKind::Heading1 | BlockKind::Heading2 | BlockKind::Heading3
+        )
+    }
+
+    /// O bloco tem texto editável.
+    pub fn has_text(self) -> bool {
+        self != BlockKind::Divider
+    }
+
+    /// Tipo do bloco criado com Enter no fim deste.
+    pub fn next_kind(self) -> BlockKind {
+        if self.is_list() {
+            self
+        } else {
+            BlockKind::Paragraph
+        }
+    }
+}
+
+/// Um bloco lido do documento.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub id: BlockId,
+    pub kind: BlockKind,
+    pub indent: u8,
+    pub text: String,
+    /// Só para `Todo`.
+    pub checked: bool,
+    /// Linguagem de um bloco de código, `""` quando não definida.
+    pub lang: String,
+}
+
+/// Erros do documento.
+#[derive(Debug)]
+pub enum DocError {
+    /// O bloco não existe (foi apagado, por exemplo, por outro dispositivo).
+    BlockNotFound(BlockId),
+    /// O snapshot não pôde ser lido.
+    Corrupt(String),
+    Loro(loro::LoroError),
+}
+
+impl fmt::Display for DocError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            DocError::BlockNotFound(id) => write!(f, "bloco {id} não existe"),
+            DocError::Corrupt(reason) => write!(f, "conteúdo da página ilegível: {reason}"),
+            DocError::Loro(error) => write!(f, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DocError {}
+
+impl From<loro::LoroError> for DocError {
+    fn from(error: loro::LoroError) -> Self {
+        DocError::Loro(error)
+    }
+}
+
+pub type DocResult<T> = Result<T, DocError>;
+
+/// O conteúdo de uma página.
+pub struct PageDoc {
+    doc: LoroDoc,
+    undo: UndoManager,
+    /// A próxima edição abre um passo novo de desfazer.
+    new_undo_step: bool,
+}
+
+impl fmt::Debug for PageDoc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PageDoc")
+            .field("blocks", &self.blocks())
+            .finish()
+    }
+}
+
+impl Default for PageDoc {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl PageDoc {
+    /// Página nova, com um parágrafo vazio.
+    pub fn new() -> Self {
+        let this = Self::wrap(LoroDoc::new());
+        this.insert_raw(0, BlockKind::Paragraph, 0, "")
+            .expect("documento novo aceita um bloco");
+        this.doc.commit();
+        // O parágrafo inicial não é algo que se desfaça.
+        Self::wrap_with_history(this.doc)
+    }
+
+    /// Página com estes blocos (para conteúdo inicial e testes).
+    pub fn with_blocks(blocks: &[(BlockKind, u8, &str)]) -> Self {
+        let doc = LoroDoc::new();
+        let this = Self::wrap(doc);
+        for (index, (kind, indent, text)) in blocks.iter().enumerate() {
+            this.insert_raw(index, *kind, *indent, text)
+                .expect("documento novo aceita blocos");
+        }
+        if blocks.is_empty() {
+            this.insert_raw(0, BlockKind::Paragraph, 0, "")
+                .expect("documento novo aceita um bloco");
+        }
+        this.doc.commit();
+        Self::wrap_with_history(this.doc)
+    }
+
+    /// Conteúdo da página de boas-vindas de um workspace novo.
+    pub fn welcome() -> Self {
+        use BlockKind::*;
+        let mod_key = if cfg!(target_os = "macos") {
+            "⌘"
+        } else {
+            "Ctrl+"
+        };
+        let search = format!("{mod_key}K busca páginas e comandos; {mod_key}T abre uma aba nova");
+        let undo = format!("{mod_key}Z desfaz e {mod_key}⇧Z refaz, inclusive mudanças de bloco");
+        let doc = Self::with_blocks(&[
+            (
+                Paragraph,
+                0,
+                "Bem-vindo ao Nebula, um lugar para escrever documentação técnica. Esta página é \
+                 editável: experimente.",
+            ),
+            (Heading2, 0, "Escrevendo"),
+            (Bullet, 0, "# , ## ou ### seguidos de espaço viram títulos"),
+            (Bullet, 0, "- vira lista, 1. lista numerada e [] tarefa"),
+            (
+                Bullet,
+                1,
+                "Tab e Shift+Tab indentam; Enter num item vazio sai da lista",
+            ),
+            (
+                Bullet,
+                0,
+                "> vira citação, ! destaque, ``` código e --- divisória",
+            ),
+            (Todo, 0, "Marque esta tarefa"),
+            (Heading2, 0, "Atalhos"),
+            (Numbered, 0, &search),
+            (Numbered, 0, &undo),
+            (Numbered, 0, "Arraste páginas na sidebar para organizá-las"),
+            (
+                Callout,
+                0,
+                "O highlight de código e as imagens chegam nas próximas fases.",
+            ),
+            (Code, 0, "fn main() {\n    println!(\"Olá, Nebula!\");\n}"),
+        ]);
+        if let Some(code) = doc.blocks().last() {
+            let id = code.id;
+            let mut doc = doc;
+            doc.set_lang(id, "rust")
+                .expect("o bloco acabou de ser criado");
+            return Self::wrap_with_history(doc.doc);
+        }
+        doc
+    }
+
+    /// Lê o snapshot gravado por [`PageDoc::snapshot`].
+    pub fn from_snapshot(bytes: &[u8]) -> DocResult<Self> {
+        let doc =
+            LoroDoc::from_snapshot(bytes).map_err(|error| DocError::Corrupt(error.to_string()))?;
+        let this = Self::wrap_with_history(doc);
+        if this.list().is_empty() {
+            this.insert_raw(0, BlockKind::Paragraph, 0, "")?;
+            this.doc.commit();
+        }
+        Ok(this)
+    }
+
+    fn wrap(doc: LoroDoc) -> Self {
+        let undo = UndoManager::new(&doc);
+        Self {
+            doc,
+            undo,
+            new_undo_step: false,
+        }
+    }
+
+    fn wrap_with_history(doc: LoroDoc) -> Self {
+        let mut this = Self::wrap(doc);
+        this.undo.set_merge_interval(UNDO_MERGE_INTERVAL_MS);
+        this.undo.set_max_undo_steps(500);
+        this
+    }
+
+    /// O estado completo, para gravar.
+    pub fn snapshot(&self) -> Vec<u8> {
+        self.doc.commit();
+        self.doc
+            .export(ExportMode::Snapshot)
+            .expect("exportar um snapshot não falha")
+    }
+
+    fn list(&self) -> LoroMovableList {
+        self.doc.get_movable_list("blocks")
+    }
+
+    fn map_at(&self, index: usize) -> Option<LoroMap> {
+        match self.list().get(index)? {
+            ValueOrContainer::Container(Container::Map(map)) => Some(map),
+            _ => None,
+        }
+    }
+
+    fn text_of(map: &LoroMap) -> DocResult<LoroText> {
+        match map.get("text") {
+            Some(ValueOrContainer::Container(Container::Text(text))) => Ok(text),
+            _ => Ok(map.insert_container("text", LoroText::new())?),
+        }
+    }
+
+    fn read(map: &LoroMap) -> Option<Block> {
+        let string = |key: &str| match map.get(key) {
+            Some(ValueOrContainer::Value(LoroValue::String(value))) => {
+                Some(value.as_ref().to_string())
+            }
+            _ => None,
+        };
+        let id = Uuid::parse_str(&string("id")?).ok().map(BlockId)?;
+        let indent = match map.get("indent") {
+            Some(ValueOrContainer::Value(LoroValue::I64(value))) => {
+                value.clamp(0, MAX_INDENT as i64) as u8
+            }
+            _ => 0,
+        };
+        let checked = matches!(
+            map.get("checked"),
+            Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+        );
+        let text = match map.get("text") {
+            Some(ValueOrContainer::Container(Container::Text(text))) => text.to_string(),
+            _ => String::new(),
+        };
+        Some(Block {
+            id,
+            kind: BlockKind::parse(&string("kind").unwrap_or_default()),
+            indent,
+            text,
+            checked,
+            lang: string("lang").unwrap_or_default(),
+        })
+    }
+
+    /// Todos os blocos, em ordem.
+    pub fn blocks(&self) -> Vec<Block> {
+        let list = self.list();
+        (0..list.len())
+            .filter_map(|index| self.map_at(index).and_then(|map| Self::read(&map)))
+            .collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.list().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn index_of(&self, id: BlockId) -> Option<usize> {
+        let list = self.list();
+        let wanted = id.to_string();
+        (0..list.len()).find(|&index| {
+            self.map_at(index).is_some_and(|map| {
+                matches!(
+                    map.get("id"),
+                    Some(ValueOrContainer::Value(LoroValue::String(value))) if value.as_ref() == wanted.as_str()
+                )
+            })
+        })
+    }
+
+    pub fn block(&self, id: BlockId) -> Option<Block> {
+        let index = self.index_of(id)?;
+        self.map_at(index).and_then(|map| Self::read(&map))
+    }
+
+    fn map_of(&self, id: BlockId) -> DocResult<(usize, LoroMap)> {
+        let index = self.index_of(id).ok_or(DocError::BlockNotFound(id))?;
+        let map = self.map_at(index).ok_or(DocError::BlockNotFound(id))?;
+        Ok((index, map))
+    }
+
+    /// Texto de todos os blocos, um por linha (para busca e exportação).
+    pub fn plain_text(&self) -> String {
+        self.blocks()
+            .iter()
+            .filter(|block| block.kind.has_text())
+            .map(|block| block.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn insert_raw(
+        &self,
+        index: usize,
+        kind: BlockKind,
+        indent: u8,
+        text: &str,
+    ) -> DocResult<BlockId> {
+        let id = BlockId::new();
+        let map = self.list().insert_container(index, LoroMap::new())?;
+        map.insert("id", id.to_string())?;
+        map.insert("kind", kind.as_str())?;
+        map.insert("indent", indent.min(MAX_INDENT) as i64)?;
+        let content = map.insert_container("text", LoroText::new())?;
+        if !text.is_empty() {
+            content.insert_utf8(0, text)?;
+        }
+        Ok(id)
+    }
+
+    fn commit(&mut self) {
+        if self.new_undo_step {
+            // Com intervalo zero, este commit não se junta ao passo anterior.
+            self.undo.set_merge_interval(0);
+            self.doc.commit();
+            self.undo.set_merge_interval(UNDO_MERGE_INTERVAL_MS);
+            self.new_undo_step = false;
+        } else {
+            self.doc.commit();
+        }
+    }
+
+    // Edição
+
+    /// Insere um bloco na posição `index` (no fim, se passar do tamanho).
+    pub fn insert_block(
+        &mut self,
+        index: usize,
+        kind: BlockKind,
+        indent: u8,
+        text: &str,
+    ) -> DocResult<BlockId> {
+        let index = index.min(self.len());
+        let id = self.insert_raw(index, kind, indent, text)?;
+        self.commit();
+        Ok(id)
+    }
+
+    /// Insere um bloco logo depois de `after`.
+    pub fn insert_after(
+        &mut self,
+        after: BlockId,
+        kind: BlockKind,
+        text: &str,
+    ) -> DocResult<BlockId> {
+        let (index, _) = self.map_of(after)?;
+        let indent = self.block(after).map_or(0, |block| block.indent);
+        self.insert_block(index + 1, kind, indent, text)
+    }
+
+    /// Troca o texto do bloco por `new`, aplicando só o trecho que mudou (bom
+    /// para o CRDT e para o histórico de desfazer).
+    pub fn set_text(&mut self, id: BlockId, new: &str) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        let text = Self::text_of(&map)?;
+        let old = text.to_string();
+        if old == new {
+            return Ok(());
+        }
+        let (start, old_end, new_end) = changed_range(&old, new);
+        if old_end > start {
+            text.delete_utf8(start, old_end - start)?;
+        }
+        if new_end > start {
+            text.insert_utf8(start, &new[start..new_end])?;
+        }
+        self.commit();
+        Ok(())
+    }
+
+    pub fn set_kind(&mut self, id: BlockId, kind: BlockKind) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("kind", kind.as_str())?;
+        if kind == BlockKind::Divider {
+            Self::text_of(&map)?.delete_utf8(0, Self::text_of(&map)?.len_utf8())?;
+        }
+        self.commit();
+        Ok(())
+    }
+
+    pub fn set_checked(&mut self, id: BlockId, checked: bool) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("checked", checked)?;
+        self.commit();
+        Ok(())
+    }
+
+    pub fn set_lang(&mut self, id: BlockId, lang: &str) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("lang", lang)?;
+        self.commit();
+        Ok(())
+    }
+
+    /// Indenta (`delta > 0`) ou desindenta. Um bloco fica no máximo um nível
+    /// abaixo do anterior; o primeiro bloco não indenta. Devolve se mudou.
+    pub fn indent(&mut self, id: BlockId, delta: i8) -> DocResult<bool> {
+        let (index, map) = self.map_of(id)?;
+        let current = self.block(id).map_or(0, |block| block.indent);
+        let limit = if index == 0 {
+            0
+        } else {
+            self.map_at(index - 1)
+                .and_then(|map| Self::read(&map))
+                .map_or(0, |previous| (previous.indent + 1).min(MAX_INDENT))
+        };
+        let wanted = (current as i16 + delta as i16).clamp(0, limit.max(current) as i16) as u8;
+        let wanted = if delta > 0 { wanted.min(limit) } else { wanted };
+        if wanted == current {
+            return Ok(false);
+        }
+        map.insert("indent", wanted as i64)?;
+        self.commit();
+        Ok(true)
+    }
+
+    /// Quebra o bloco em `at` (offset UTF-8): o texto depois do cursor vai para
+    /// um bloco novo logo abaixo, do tipo [`BlockKind::next_kind`]. Quebrar no
+    /// início de um bloco com texto empurra o bloco para baixo e deixa um vazio
+    /// do mesmo tipo em cima. Devolve o id do bloco que fica com o cursor.
+    pub fn split(&mut self, id: BlockId, at: usize) -> DocResult<BlockId> {
+        let block = self.block(id).ok_or(DocError::BlockNotFound(id))?;
+        let (index, map) = self.map_of(id)?;
+        let at = floor_char_boundary(&block.text, at);
+
+        if at == 0 && !block.text.is_empty() {
+            let id = self.insert_raw(index, block.kind, block.indent, "")?;
+            if block.kind == BlockKind::Todo {
+                // O bloco vazio de cima não herda o "feito".
+                self.map_of(id)?.1.insert("checked", false)?;
+            }
+            self.commit();
+            // O cursor continua no bloco original, agora uma linha abaixo.
+            return Ok(block.id);
+        }
+
+        let tail = block.text[at..].to_string();
+        if !tail.is_empty() {
+            Self::text_of(&map)?.delete_utf8(at, tail.len())?;
+        }
+        let kind = block.kind.next_kind();
+        let new = self.insert_raw(index + 1, kind, block.indent, &tail)?;
+        if block.kind == BlockKind::Code {
+            // Enter dentro de código é quebra de linha; quem chama decide.
+        }
+        self.commit();
+        Ok(new)
+    }
+
+    /// Junta o bloco ao anterior (Backspace no início). Divisórias antes dele
+    /// são apagadas. Devolve o bloco que ficou com o texto e o offset onde o
+    /// cursor deve ir, ou `None` se é o primeiro bloco.
+    pub fn merge_with_previous(&mut self, id: BlockId) -> DocResult<Option<(BlockId, usize)>> {
+        let (index, map) = self.map_of(id)?;
+        if index == 0 {
+            return Ok(None);
+        }
+        let previous_map = self.map_at(index - 1).ok_or(DocError::BlockNotFound(id))?;
+        let previous = Self::read(&previous_map).ok_or(DocError::BlockNotFound(id))?;
+        if !previous.kind.has_text() {
+            // Uma divisória não recebe texto: some, e o cursor fica onde está.
+            self.list().delete(index - 1, 1)?;
+            self.commit();
+            return Ok(Some((id, 0)));
+        }
+
+        let text = Self::text_of(&map)?.to_string();
+        let target = Self::text_of(&previous_map)?;
+        let offset = target.len_utf8();
+        if !text.is_empty() {
+            target.insert_utf8(offset, &text)?;
+        }
+        self.list().delete(index, 1)?;
+        self.commit();
+        Ok(Some((previous.id, offset)))
+    }
+
+    /// Apaga o bloco. Uma página sempre tem pelo menos um bloco: apagar o
+    /// último deixa um parágrafo vazio.
+    pub fn delete(&mut self, id: BlockId) -> DocResult<()> {
+        let (index, _) = self.map_of(id)?;
+        self.list().delete(index, 1)?;
+        if self.list().is_empty() {
+            self.insert_raw(0, BlockKind::Paragraph, 0, "")?;
+        }
+        self.commit();
+        Ok(())
+    }
+
+    /// Move o bloco para a posição `to` (índice final na lista).
+    pub fn move_block(&mut self, id: BlockId, to: usize) -> DocResult<()> {
+        let (from, _) = self.map_of(id)?;
+        let to = to.min(self.len() - 1);
+        if from != to {
+            self.list().mov(from, to)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    // Desfazer
+
+    pub fn undo(&mut self) -> bool {
+        self.commit();
+        self.undo.undo().unwrap_or(false)
+    }
+
+    pub fn redo(&mut self) -> bool {
+        self.commit();
+        self.undo.redo().unwrap_or(false)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.undo.can_undo()
+    }
+
+    /// Fecha o passo de desfazer atual: a próxima edição vira um passo novo
+    /// mesmo que venha logo em seguida (ex.: depois de um Enter).
+    pub fn checkpoint(&mut self) {
+        self.doc.commit();
+        self.new_undo_step = true;
+    }
+}
+
+/// Maior fronteira de caractere `<= index`.
+fn floor_char_boundary(text: &str, index: usize) -> usize {
+    let mut index = index.min(text.len());
+    while !text.is_char_boundary(index) {
+        index -= 1;
+    }
+    index
+}
+
+/// Trecho que mudou entre `old` e `new`: `(início, fim em old, fim em new)`, em
+/// bytes, sempre em fronteiras de caractere.
+fn changed_range(old: &str, new: &str) -> (usize, usize, usize) {
+    let prefix = old
+        .char_indices()
+        .zip(new.chars())
+        .find(|((_, a), b)| a != b)
+        .map_or(old.len().min(new.len()), |((index, _), _)| index);
+    let prefix = floor_char_boundary(old, prefix).min(floor_char_boundary(new, prefix));
+
+    let max_suffix = old.len().min(new.len()) - prefix;
+    let suffix = old[prefix..]
+        .chars()
+        .rev()
+        .zip(new[prefix..].chars().rev())
+        .take_while(|(a, b)| a == b)
+        .map(|(c, _)| c.len_utf8())
+        .scan(0, |total, len| {
+            *total += len;
+            Some(*total)
+        })
+        .take_while(|total| *total <= max_suffix)
+        .last()
+        .unwrap_or(0);
+    (prefix, old.len() - suffix, new.len() - suffix)
+}
+
+/// Atalho Markdown digitado no começo de um parágrafo: o tipo e quantos bytes
+/// do começo removem-se. `"## "` vira título 2, `"- "` lista, `"[] "` tarefa…
+pub fn markdown_shortcut(text: &str) -> Option<(BlockKind, usize, bool)> {
+    const SHORTCUTS: &[(&str, BlockKind, bool)] = &[
+        ("# ", BlockKind::Heading1, false),
+        ("## ", BlockKind::Heading2, false),
+        ("### ", BlockKind::Heading3, false),
+        ("- ", BlockKind::Bullet, false),
+        ("* ", BlockKind::Bullet, false),
+        ("+ ", BlockKind::Bullet, false),
+        ("1. ", BlockKind::Numbered, false),
+        ("1) ", BlockKind::Numbered, false),
+        ("[] ", BlockKind::Todo, false),
+        ("[ ] ", BlockKind::Todo, false),
+        ("[x] ", BlockKind::Todo, true),
+        ("> ", BlockKind::Quote, false),
+        ("! ", BlockKind::Callout, false),
+        ("```", BlockKind::Code, false),
+        ("---", BlockKind::Divider, false),
+    ];
+    SHORTCUTS
+        .iter()
+        .filter(|(prefix, _, _)| text.starts_with(prefix))
+        .max_by_key(|(prefix, _, _)| prefix.len())
+        .map(|(prefix, kind, checked)| (*kind, prefix.len(), *checked))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kinds_and_texts(doc: &PageDoc) -> Vec<(BlockKind, String)> {
+        doc.blocks()
+            .into_iter()
+            .map(|block| (block.kind, block.text))
+            .collect()
+    }
+
+    #[test]
+    fn new_page_has_one_empty_paragraph_and_nothing_to_undo() {
+        let mut doc = PageDoc::new();
+        assert_eq!(
+            kinds_and_texts(&doc),
+            [(BlockKind::Paragraph, String::new())]
+        );
+        assert!(!doc.undo());
+    }
+
+    #[test]
+    fn snapshot_round_trips() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Heading1, 0, "Título"),
+            (BlockKind::Todo, 1, "Tarefa"),
+        ]);
+        let todo = doc.blocks()[1].id;
+        doc.set_checked(todo, true).unwrap();
+        doc.set_lang(doc.blocks()[0].id, "rust").unwrap();
+        let restored = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+        assert_eq!(restored.blocks(), doc.blocks());
+        assert!(restored.blocks()[1].checked);
+        assert!(PageDoc::from_snapshot(b"lixo").is_err());
+    }
+
+    #[test]
+    fn set_text_applies_only_the_change() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "olá mundo")]);
+        let id = doc.blocks()[0].id;
+        for text in ["olá, mundo", "olá, mundão!", "", "ção 🚀 ok", "ção ok"] {
+            doc.set_text(id, text).unwrap();
+            assert_eq!(doc.block(id).unwrap().text, text);
+        }
+    }
+
+    #[test]
+    fn changed_range_handles_multibyte_text() {
+        assert_eq!(changed_range("abc", "abc"), (3, 3, 3));
+        assert_eq!(changed_range("abc", "aXc"), (1, 2, 2));
+        assert_eq!(changed_range("aaa", "aa"), (2, 3, 2));
+        assert_eq!(changed_range("ação", "açõo"), (3, 5, 5));
+        assert_eq!(changed_range("", "é"), (0, 0, 2));
+    }
+
+    #[test]
+    fn split_moves_the_tail_and_continues_lists() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Heading2, 0, "Instalação rápida"),
+            (BlockKind::Bullet, 1, "um dois"),
+        ]);
+        let blocks = doc.blocks();
+        let below = doc.split(blocks[0].id, "Instalação".len()).unwrap();
+        assert_eq!(doc.block(below).unwrap().kind, BlockKind::Paragraph);
+        assert_eq!(doc.block(below).unwrap().text, " rápida");
+        assert_eq!(doc.block(blocks[0].id).unwrap().text, "Instalação");
+
+        let item = doc.split(blocks[1].id, 3).unwrap();
+        let item = doc.block(item).unwrap();
+        assert_eq!(
+            (item.kind, item.indent, item.text.as_str()),
+            (BlockKind::Bullet, 1, "dois")
+        );
+    }
+
+    #[test]
+    fn split_at_start_pushes_the_block_down() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Todo, 0, "tarefa")]);
+        let id = doc.blocks()[0].id;
+        doc.set_checked(id, true).unwrap();
+        assert_eq!(doc.split(id, 0).unwrap(), id);
+        let blocks = doc.blocks();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!((blocks[0].text.as_str(), blocks[0].checked), ("", false));
+        assert_eq!(blocks[1].id, id);
+    }
+
+    #[test]
+    fn merge_joins_text_and_removes_dividers() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "Olá"),
+            (BlockKind::Paragraph, 0, " mundo"),
+            (BlockKind::Divider, 0, ""),
+            (BlockKind::Paragraph, 0, "fim"),
+        ]);
+        let blocks = doc.blocks();
+        assert_eq!(doc.merge_with_previous(blocks[0].id).unwrap(), None);
+        assert_eq!(
+            doc.merge_with_previous(blocks[1].id).unwrap(),
+            Some((blocks[0].id, 4))
+        );
+        assert_eq!(
+            doc.merge_with_previous(blocks[3].id).unwrap(),
+            Some((blocks[3].id, 0))
+        );
+        assert_eq!(
+            kinds_and_texts(&doc),
+            [
+                (BlockKind::Paragraph, "Olá mundo".into()),
+                (BlockKind::Paragraph, "fim".into())
+            ]
+        );
+    }
+
+    #[test]
+    fn indent_is_limited_by_the_previous_block() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Bullet, 0, "a"),
+            (BlockKind::Bullet, 0, "b"),
+            (BlockKind::Bullet, 0, "c"),
+        ]);
+        let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+        assert!(!doc.indent(ids[0], 1).unwrap(), "o primeiro não indenta");
+        assert!(doc.indent(ids[1], 1).unwrap());
+        assert!(!doc.indent(ids[1], 1).unwrap(), "no máximo um nível abaixo");
+        assert!(doc.indent(ids[2], 1).unwrap());
+        assert!(doc.indent(ids[2], 1).unwrap());
+        assert_eq!(doc.block(ids[2]).unwrap().indent, 2);
+        assert!(doc.indent(ids[2], -1).unwrap());
+        assert!(doc.indent(ids[2], -1).unwrap());
+        assert!(!doc.indent(ids[2], -1).unwrap());
+    }
+
+    #[test]
+    fn delete_keeps_at_least_one_block_and_move_reorders() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "a"),
+            (BlockKind::Paragraph, 0, "b"),
+            (BlockKind::Paragraph, 0, "c"),
+        ]);
+        let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+        doc.move_block(ids[0], 2).unwrap();
+        assert_eq!(doc.plain_text(), "b\nc\na");
+        for id in ids {
+            doc.delete(id).unwrap();
+        }
+        assert_eq!(
+            kinds_and_texts(&doc),
+            [(BlockKind::Paragraph, String::new())]
+        );
+    }
+
+    #[test]
+    fn undo_and_redo_restore_structure_and_text() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "Olá")]);
+        let id = doc.blocks()[0].id;
+        doc.set_text(id, "Olá mundo").unwrap();
+        doc.checkpoint();
+        let below = doc.split(id, 3).unwrap();
+        doc.checkpoint();
+        doc.set_kind(below, BlockKind::Quote).unwrap();
+        assert_eq!(doc.len(), 2);
+
+        assert!(doc.undo());
+        assert_eq!(doc.block(below).unwrap().kind, BlockKind::Paragraph);
+        assert!(doc.undo());
+        assert_eq!(
+            kinds_and_texts(&doc),
+            [(BlockKind::Paragraph, "Olá mundo".into())]
+        );
+        assert!(doc.redo());
+        assert_eq!(doc.len(), 2);
+    }
+
+    #[test]
+    fn welcome_page_has_content_and_no_history() {
+        let mut doc = PageDoc::welcome();
+        assert!(doc.len() > 5);
+        assert_eq!(doc.blocks().last().unwrap().lang, "rust");
+        assert!(!doc.undo());
+    }
+
+    #[test]
+    fn unknown_kinds_read_as_paragraphs() {
+        assert_eq!(BlockKind::parse("kanban"), BlockKind::Paragraph);
+        for kind in BlockKind::ALL {
+            assert_eq!(BlockKind::parse(kind.as_str()), kind);
+        }
+    }
+
+    #[test]
+    fn markdown_shortcuts() {
+        assert_eq!(
+            markdown_shortcut("## Título"),
+            Some((BlockKind::Heading2, 3, false))
+        );
+        assert_eq!(
+            markdown_shortcut("- item"),
+            Some((BlockKind::Bullet, 2, false))
+        );
+        assert_eq!(
+            markdown_shortcut("[x] feito"),
+            Some((BlockKind::Todo, 4, true))
+        );
+        assert_eq!(markdown_shortcut("```"), Some((BlockKind::Code, 3, false)));
+        assert_eq!(
+            markdown_shortcut("---"),
+            Some((BlockKind::Divider, 3, false))
+        );
+        assert_eq!(markdown_shortcut("#sem espaço"), None);
+        assert_eq!(markdown_shortcut("texto - normal"), None);
+    }
+}

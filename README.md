@@ -41,9 +41,10 @@ O workspace fica em `~/Library/Application Support/Nebula/` (macOS) ou
 | `nebula-app` | binário: janela, menus, atalhos |
 | `nebula-theme` | paleta, gradiente, fontes e tema do gpui-component |
 | `nebula-ui` | views: workspace, sidebar, página |
-| `nebula-model` | páginas e blocos, sem GPUI |
+| `nebula-model` | árvore de páginas e blocos (Loro), sem GPUI |
 | `nebula-storage` | SQLite (WAL), sem GPUI |
-| `nebula-editor`, `-search`, `-io` | reservados para as próximas fases |
+| `nebula-editor` | editor de blocos da página |
+| `nebula-search`, `-io` | reservados para as próximas fases |
 
 `model`, `storage`, `search` e `io` não dependem de GPUI.
 
