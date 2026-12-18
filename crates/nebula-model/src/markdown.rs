@@ -1,0 +1,452 @@
+//! Markdown dos blocos: para copiar e colar entre o Nebula e outros apps (e,
+//! na Fase 6, importar e exportar arquivos).
+//!
+//! Cobre o que os blocos representam: títulos 1–3, listas (com indentação de
+//! dois espaços por nível), tarefas, citações, destaques (`> 💡`), código
+//! cercado por ```` ``` ```` com linguagem, divisórias e, no texto, `**`, `*`,
+//! `` ` ``, `~~` e `[texto](url)`.
+
+use crate::{
+    block::{Block, BlockKind, MAX_INDENT},
+    marks::{Marks, Span},
+};
+
+/// Um bloco lido de Markdown, ainda fora de um documento.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParsedBlock {
+    pub kind: BlockKind,
+    pub indent: u8,
+    pub text: String,
+    pub spans: Vec<Span>,
+    pub checked: bool,
+    pub lang: String,
+}
+
+impl ParsedBlock {
+    fn new(kind: BlockKind, indent: u8, text: &str) -> Self {
+        let (text, spans) = parse_inline(text);
+        Self {
+            kind,
+            indent,
+            text,
+            spans,
+            checked: false,
+            lang: String::new(),
+        }
+    }
+}
+
+// Escrita
+
+/// Os blocos como Markdown.
+pub fn to_markdown(blocks: &[Block]) -> String {
+    let mut out = Vec::new();
+    let mut counters: Vec<u32> = Vec::new();
+    for block in blocks {
+        let level = block.indent as usize;
+        let pad = "  ".repeat(level);
+        let text = inline_to_markdown(&block.text, &block.spans);
+        let line = match block.kind {
+            BlockKind::Paragraph => text,
+            BlockKind::Heading1 => format!("# {text}"),
+            BlockKind::Heading2 => format!("## {text}"),
+            BlockKind::Heading3 => format!("### {text}"),
+            BlockKind::Bullet => format!("{pad}- {text}"),
+            BlockKind::Numbered => {
+                counters.truncate(level + 1);
+                counters.resize(level + 1, 0);
+                counters[level] += 1;
+                format!("{pad}{}. {text}", counters[level])
+            }
+            BlockKind::Todo => {
+                format!("{pad}- [{}] {text}", if block.checked { "x" } else { " " })
+            }
+            BlockKind::Quote => quote(&text, ""),
+            BlockKind::Callout => quote(&text, "💡 "),
+            BlockKind::Code => format!("```{}\n{}\n```", block.lang, block.text),
+            BlockKind::Divider => "---".into(),
+        };
+        if block.kind != BlockKind::Numbered {
+            counters.truncate(level);
+        }
+        out.push(line);
+    }
+    out.join("\n")
+}
+
+fn quote(text: &str, prefix: &str) -> String {
+    text.lines()
+        .enumerate()
+        .map(|(index, line)| format!("> {}{line}", if index == 0 { prefix } else { "" }))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Texto com os delimitadores das marcas. Cada trecho é escrito com as marcas
+/// dele, abrindo e fechando em ordem fixa.
+fn inline_to_markdown(text: &str, spans: &[Span]) -> String {
+    let mut out = String::with_capacity(text.len() + spans.len() * 4);
+    let mut position = 0;
+    for span in spans {
+        if span.range.start < position || span.range.end > text.len() {
+            continue;
+        }
+        out.push_str(&text[position..span.range.start]);
+        let inner = &text[span.range.clone()];
+        let marks = &span.marks;
+        let mut piece = inner.to_string();
+        if marks.code {
+            piece = format!("`{piece}`");
+        }
+        if marks.strike {
+            piece = format!("~~{piece}~~");
+        }
+        if marks.italic {
+            piece = format!("*{piece}*");
+        }
+        if marks.bold {
+            piece = format!("**{piece}**");
+        }
+        if let Some(url) = &marks.link {
+            piece = format!("[{piece}]({url})");
+        }
+        out.push_str(&piece);
+        position = span.range.end;
+    }
+    out.push_str(&text[position.min(text.len())..]);
+    out
+}
+
+// Leitura
+
+/// Lê Markdown como blocos. Linhas em branco separam parágrafos e não viram
+/// blocos.
+pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
+    let mut blocks = Vec::new();
+    let mut lines = text.lines().peekable();
+    while let Some(raw) = lines.next() {
+        let line = raw.trim_end();
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if let Some(lang) = trimmed.strip_prefix("```") {
+            let mut code = Vec::new();
+            for next in lines.by_ref() {
+                if next.trim_start().starts_with("```") {
+                    break;
+                }
+                code.push(next);
+            }
+            blocks.push(ParsedBlock {
+                kind: BlockKind::Code,
+                indent: 0,
+                text: code.join("\n"),
+                spans: Vec::new(),
+                checked: false,
+                lang: lang.trim().to_string(),
+            });
+            continue;
+        }
+
+        if matches!(trimmed, "---" | "***" | "___") {
+            blocks.push(ParsedBlock::new(BlockKind::Divider, 0, ""));
+            continue;
+        }
+
+        if let Some(rest) = trimmed.strip_prefix('>') {
+            // Citações seguidas viram um bloco só, com quebras de linha.
+            let mut quoted = vec![rest.strip_prefix(' ').unwrap_or(rest).to_string()];
+            while let Some(next) = lines.peek().map(|line| line.trim_start()) {
+                let Some(more) = next.strip_prefix('>') else {
+                    break;
+                };
+                quoted.push(more.strip_prefix(' ').unwrap_or(more).to_string());
+                lines.next();
+            }
+            let joined = quoted.join("\n");
+            let (kind, body) = match joined.strip_prefix("💡") {
+                Some(body) => (BlockKind::Callout, body.trim_start().to_string()),
+                None => (BlockKind::Quote, joined),
+            };
+            blocks.push(ParsedBlock::new(kind, 0, &body));
+            continue;
+        }
+
+        let spaces = line.len() - trimmed.len();
+        let indent = ((spaces / 2) as u8).min(MAX_INDENT);
+        blocks.push(parse_line(trimmed, indent));
+    }
+    blocks
+}
+
+fn parse_line(line: &str, indent: u8) -> ParsedBlock {
+    for (prefix, kind) in [
+        ("### ", BlockKind::Heading3),
+        ("## ", BlockKind::Heading2),
+        ("# ", BlockKind::Heading1),
+    ] {
+        if let Some(rest) = line.strip_prefix(prefix) {
+            return ParsedBlock::new(kind, 0, rest);
+        }
+    }
+    for bullet in ["- ", "* ", "+ "] {
+        if let Some(rest) = line.strip_prefix(bullet) {
+            for (box_, checked) in [("[ ] ", false), ("[x] ", true), ("[X] ", true)] {
+                if let Some(task) = rest.strip_prefix(box_) {
+                    let mut block = ParsedBlock::new(BlockKind::Todo, indent, task);
+                    block.checked = checked;
+                    return block;
+                }
+            }
+            return ParsedBlock::new(BlockKind::Bullet, indent, rest);
+        }
+    }
+    let digits = line.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0
+        && let Some(rest) = line[digits..]
+            .strip_prefix(". ")
+            .or_else(|| line[digits..].strip_prefix(") "))
+    {
+        return ParsedBlock::new(BlockKind::Numbered, indent, rest);
+    }
+    ParsedBlock::new(BlockKind::Paragraph, 0, line)
+}
+
+/// Texto puro e trechos formatados de uma linha com marcas Markdown.
+pub fn parse_inline(source: &str) -> (String, Vec<Span>) {
+    let mut text = String::with_capacity(source.len());
+    let mut spans: Vec<Span> = Vec::new();
+    parse_into(source, &Marks::default(), &mut text, &mut spans);
+    (text, spans)
+}
+
+fn push_text(text: &mut String, spans: &mut Vec<Span>, piece: &str, marks: &Marks) {
+    if piece.is_empty() {
+        return;
+    }
+    let start = text.len();
+    text.push_str(piece);
+    if marks.is_plain() {
+        return;
+    }
+    match spans.last_mut() {
+        Some(last) if last.range.end == start && last.marks == *marks => {
+            last.range.end = text.len()
+        }
+        _ => spans.push(Span {
+            range: start..text.len(),
+            marks: marks.clone(),
+        }),
+    }
+}
+
+fn parse_into(source: &str, marks: &Marks, text: &mut String, spans: &mut Vec<Span>) {
+    let mut rest = source;
+    while !rest.is_empty() {
+        // Próximo delimitador que abre e fecha.
+        let found = find_markup(rest);
+        let Some((start, open_len, inner, close_end, apply)) = found else {
+            push_text(text, spans, rest, marks);
+            return;
+        };
+        push_text(text, spans, &rest[..start], marks);
+        let mut inner_marks = marks.clone();
+        apply(&mut inner_marks);
+        let inner_source = &rest[start + open_len..start + open_len + inner];
+        if inner_marks.code {
+            // Dentro de código o texto é literal.
+            push_text(text, spans, inner_source, &inner_marks);
+        } else {
+            parse_into(inner_source, &inner_marks, text, spans);
+        }
+        rest = &rest[close_end..];
+    }
+}
+
+type Apply = Box<dyn Fn(&mut Marks)>;
+
+/// O primeiro trecho marcado em `source`: (início, tamanho da abertura,
+/// tamanho do conteúdo, fim do fechamento, o que ele liga).
+fn find_markup(source: &str) -> Option<(usize, usize, usize, usize, Apply)> {
+    let mut best: Option<(usize, usize, usize, usize, Apply)> = None;
+    let mut consider = |candidate: Option<(usize, usize, usize, usize, Apply)>| {
+        if let Some(candidate) = candidate
+            && best.as_ref().is_none_or(|best| candidate.0 < best.0)
+        {
+            best = Some(candidate);
+        }
+    };
+
+    for (delimiter, apply) in [
+        ("**", (|m: &mut Marks| m.bold = true) as fn(&mut Marks)),
+        ("~~", |m: &mut Marks| m.strike = true),
+        ("`", |m: &mut Marks| m.code = true),
+        ("*", |m: &mut Marks| m.italic = true),
+        ("_", |m: &mut Marks| m.italic = true),
+    ] {
+        consider(delimited(source, delimiter).map(|(start, inner)| {
+            let len = delimiter.len();
+            (
+                start,
+                len,
+                inner,
+                start + len + inner + len,
+                Box::new(apply) as Apply,
+            )
+        }));
+    }
+    consider(link(source));
+    best
+}
+
+/// `delimitador conteúdo delimitador`, com o conteúdo sem espaço nas bordas.
+fn delimited(source: &str, delimiter: &str) -> Option<(usize, usize)> {
+    let mut search = 0;
+    while let Some(found) = source[search..].find(delimiter) {
+        let start = search + found;
+        let after = start + delimiter.len();
+        search = after;
+        // "*" não começa dentro de "**"; "_" só no começo de palavra.
+        if delimiter == "*" && (source[after..].starts_with('*') || source[..start].ends_with('*'))
+        {
+            continue;
+        }
+        if delimiter == "_"
+            && source[..start]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric)
+        {
+            continue;
+        }
+        let mut close = source[after..].find(delimiter)?;
+        // Em "***" o "**" fecha no fim: "**a *b***" é negrito com itálico dentro.
+        if delimiter == "**" {
+            while source[after + close + delimiter.len()..].starts_with('*') {
+                close += 1;
+            }
+        }
+        let inner = &source[after..after + close];
+        if inner.is_empty() || inner.starts_with(' ') || inner.ends_with(' ') {
+            continue;
+        }
+        return Some((start, close));
+    }
+    None
+}
+
+fn link(source: &str) -> Option<(usize, usize, usize, usize, Apply)> {
+    let start = source.find('[')?;
+    let label_end = start + 1 + source[start + 1..].find("](")?;
+    let url_start = label_end + 2;
+    let url_end = url_start + source[url_start..].find(')')?;
+    let url = source[url_start..url_end].trim().to_string();
+    if url.is_empty() || label_end == start + 1 {
+        return None;
+    }
+    let inner = label_end - start - 1;
+    // O texto do link é [rótulo]; o "](url)" inteiro é o fechamento.
+    Some((
+        start,
+        1,
+        inner,
+        url_end + 1,
+        Box::new(move |marks: &mut Marks| marks.link = Some(url.clone())),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PageDoc;
+
+    fn kinds(blocks: &[ParsedBlock]) -> Vec<(BlockKind, u8, &str)> {
+        blocks
+            .iter()
+            .map(|block| (block.kind, block.indent, block.text.as_str()))
+            .collect()
+    }
+
+    #[test]
+    fn parses_block_structure() {
+        let blocks = parse_markdown(
+            "# Guia\n\nTexto inicial.\n\n## Passos\n1. instalar\n2. rodar\n   - detalhe\n- [ ] testar\n- [x] feito\n> nota\n> continua\n> 💡 dica\n---\n```rust\nfn main() {}\n\nlet x = 1;\n```\n",
+        );
+        assert_eq!(
+            kinds(&blocks),
+            [
+                (BlockKind::Heading1, 0, "Guia"),
+                (BlockKind::Paragraph, 0, "Texto inicial."),
+                (BlockKind::Heading2, 0, "Passos"),
+                (BlockKind::Numbered, 0, "instalar"),
+                (BlockKind::Numbered, 0, "rodar"),
+                (BlockKind::Bullet, 1, "detalhe"),
+                (BlockKind::Todo, 0, "testar"),
+                (BlockKind::Todo, 0, "feito"),
+                (BlockKind::Quote, 0, "nota\ncontinua\n💡 dica"),
+                (BlockKind::Divider, 0, ""),
+                (BlockKind::Code, 0, "fn main() {}\n\nlet x = 1;"),
+            ]
+        );
+        assert!(!blocks[6].checked && blocks[7].checked);
+        assert_eq!(blocks[10].lang, "rust");
+    }
+
+    #[test]
+    fn callout_needs_the_bulb_first() {
+        let blocks = parse_markdown("> 💡 Atenção ao **cache**");
+        assert_eq!(blocks[0].kind, BlockKind::Callout);
+        assert_eq!(blocks[0].text, "Atenção ao cache");
+        assert!(blocks[0].spans[0].marks.bold);
+    }
+
+    #[test]
+    fn parses_inline_marks() {
+        let (text, spans) =
+            parse_inline("use **cargo** e `ls *.rs`, *não* ~~make~~, veja [a doc](https://x.dev)");
+        assert_eq!(text, "use cargo e ls *.rs, não make, veja a doc");
+        let marked: Vec<(&str, Marks)> = spans
+            .iter()
+            .map(|span| (&text[span.range.clone()], span.marks.clone()))
+            .collect();
+        assert_eq!(marked[0].0, "cargo");
+        assert!(marked[0].1.bold);
+        assert_eq!(marked[1].0, "ls *.rs");
+        assert!(marked[1].1.code, "dentro de código é literal");
+        assert!(marked[2].1.italic && marked[3].1.strike);
+        assert_eq!(marked[4].0, "a doc");
+        assert_eq!(marked[4].1.link.as_deref(), Some("https://x.dev"));
+    }
+
+    #[test]
+    fn nested_marks_combine() {
+        let (text, spans) = parse_inline("**muito *importante***");
+        assert_eq!(text, "muito importante");
+        assert!(
+            spans
+                .iter()
+                .any(|span| span.marks.bold && span.marks.italic)
+        );
+    }
+
+    #[test]
+    fn plain_text_is_left_alone() {
+        assert_eq!(
+            parse_inline("2 * 3 * 4 e snake_case_x"),
+            ("2 * 3 * 4 e snake_case_x".into(), vec![])
+        );
+        assert_eq!(parse_inline("[sem link] (x)").1, vec![]);
+    }
+
+    #[test]
+    fn writes_and_reads_back_the_same_blocks() {
+        let source = "# Guia\nUm **ponto** com `code` e [link](https://loro.dev).\n- a\n  - b\n1. um\n2. dois\n- [x] feito\n> citação\n> 💡 dica\n---\n```rust\nfn main() {}\n```";
+        let parsed = parse_markdown(source);
+        let doc = PageDoc::from_parsed(&parsed);
+        let markdown = to_markdown(&doc.blocks());
+        assert_eq!(markdown, source);
+        assert_eq!(parse_markdown(&markdown), parsed);
+    }
+}

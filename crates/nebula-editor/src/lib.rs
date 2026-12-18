@@ -14,3 +14,25 @@ pub use format::{EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike};
 
 /// Contexto de teclado do editor, para os atalhos de formatação.
 pub const EDITOR_CONTEXT: &str = "PageEditor";
+
+/// Contexto de teclado com blocos inteiros selecionados.
+pub const BLOCK_SELECTION_CONTEXT: &str = "BlockSelection";
+
+gpui_kit::actions!(
+    editor,
+    [
+        /// Tab com blocos selecionados.
+        IndentBlocks,
+        /// Shift+Tab com blocos selecionados.
+        OutdentBlocks
+    ]
+);
+
+/// Registra os atalhos próprios do editor. Chame depois de `gpui_kit::init`.
+pub fn init(cx: &mut gpui_kit::App) {
+    let selection = Some(BLOCK_SELECTION_CONTEXT);
+    cx.bind_keys([
+        gpui_kit::KeyBinding::new("tab", IndentBlocks, selection),
+        gpui_kit::KeyBinding::new("shift-tab", OutdentBlocks, selection),
+    ]);
+}

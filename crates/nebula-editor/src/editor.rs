@@ -1,14 +1,15 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::RangeInclusive};
 
 use gpui_kit::{
-    AnyElement, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, TestSupportExt as _, Window,
+    AnyElement, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement,
+    KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _,
+    Window,
     component::{
         Icon, IconName, Sizable, h_flex,
         input::{
             Backspace, Enter, Escape, Indent, IndentInline, Input, InputEvent, InputState,
-            MoveDown, MoveLeft, MoveRight, MoveUp, Outdent, OutdentInline, Redo, Textarea,
-            TextareaState, Undo,
+            MoveDown, MoveLeft, MoveRight, MoveUp, Outdent, OutdentInline, Paste, Redo, SelectAll,
+            Textarea, TextareaState, Undo,
         },
         v_flex,
     },
@@ -17,7 +18,9 @@ use gpui_kit::{
     px,
 };
 use nebula_model::{
-    Block, BlockId, BlockKind, Mark, PageDoc, covers, inline_shortcut, markdown_shortcut,
+    Block, BlockId, BlockKind, Mark, PageDoc, covers, inline_shortcut,
+    markdown::{parse_markdown, to_markdown},
+    markdown_shortcut,
 };
 use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
 
@@ -103,6 +106,13 @@ pub struct PageEditor {
     /// Link sob o cursor (sem seleção): mostra o link com "Abrir".
     cursor_link: Option<(BlockId, std::ops::Range<usize>, String)>,
     link_edit: Option<LinkEdit>,
+    /// Blocos inteiros selecionados (Esc, ⇧↑/⇧↓, ⌘A duas vezes), por índice:
+    /// `(âncora, ponta)`.
+    block_selection: Option<(usize, usize)>,
+    /// Onde pôr o cursor depois de colar.
+    pending_focus: Option<(BlockId, usize)>,
+    /// Foco do próprio editor, para os atalhos da seleção de blocos.
+    focus_handle: FocusHandle,
 }
 
 /// Slash menu aberto num bloco.
@@ -126,6 +136,9 @@ impl PageEditor {
             selection: None,
             cursor_link: None,
             link_edit: None,
+            block_selection: None,
+            pending_focus: None,
+            focus_handle: cx.focus_handle(),
         };
         this.sync(window, cx);
         this
@@ -247,6 +260,9 @@ impl PageEditor {
             }
             InputEvent::Focus => {
                 self.focused = Some(id);
+                if self.block_selection.take().is_some() {
+                    cx.notify();
+                }
                 if self.slash.as_ref().is_some_and(|menu| menu.block != id) {
                     self.slash = None;
                 }
@@ -415,6 +431,264 @@ impl PageEditor {
             self.selection = selection;
             self.cursor_link = cursor_link;
             cx.notify();
+        }
+    }
+
+    // Colar
+
+    /// Colar texto de várias linhas cria blocos (lendo Markdown). Uma linha só
+    /// fica para o campo de texto.
+    fn on_paste(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.link_edit.is_some() {
+            return;
+        }
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        if row.block.kind == BlockKind::Code {
+            return;
+        }
+        let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
+            return;
+        };
+        if !pasted.trim_end().contains('\n') {
+            return;
+        }
+        let parsed = parse_markdown(&pasted);
+        if parsed.is_empty() {
+            return;
+        }
+        cx.stop_propagation();
+        let block = row.block.clone();
+        let range = row.input.read(cx).selected_range();
+        let Some(index) = self.row_index(id) else {
+            return;
+        };
+        if self.paste_blocks(&block, index, range, parsed).is_ok() {
+            self.sync(window, cx);
+            if let Some((last, offset)) = self.pending_focus.take() {
+                self.focus_block(last, Some(offset), window, cx);
+            }
+            self.changed(cx);
+        }
+    }
+
+    fn paste_blocks(
+        &mut self,
+        block: &Block,
+        index: usize,
+        range: std::ops::Range<usize>,
+        mut parsed: Vec<nebula_model::markdown::ParsedBlock>,
+    ) -> nebula_model::DocResult<()> {
+        let id = block.id;
+        let before = block.text[..range.start].to_string();
+        let after = block.text[range.end..].to_string();
+        let after_spans: Vec<nebula_model::Span> = block
+            .spans
+            .iter()
+            .filter(|span| span.range.start >= range.end)
+            .map(|span| nebula_model::Span {
+                range: span.range.start - range.end..span.range.end - range.end,
+                marks: span.marks.clone(),
+            })
+            .collect();
+        self.doc.checkpoint();
+
+        let mut last: Option<BlockId> = None;
+        if block.text.is_empty() {
+            // Bloco vazio: os blocos colados entram no lugar dele.
+            let ids = self.doc.insert_parsed(index, &parsed)?;
+            self.doc.delete(id)?;
+            last = ids.last().copied();
+        } else {
+            // A primeira linha, se for texto corrido, continua o bloco atual.
+            self.doc.set_text(id, &before)?;
+            if parsed[0].kind == BlockKind::Paragraph {
+                let first = parsed.remove(0);
+                self.doc.set_text(id, &format!("{before}{}", first.text))?;
+                self.doc.add_spans(id, &first.spans, before.len())?;
+                last = Some(id);
+            }
+            if !parsed.is_empty() {
+                let ids = self.doc.insert_parsed(index + 1, &parsed)?;
+                last = ids.last().copied().or(last);
+            }
+        }
+
+        // O que estava depois do cursor vai para o fim do último bloco colado.
+        let target = last.unwrap_or(id);
+        let target_block = self
+            .doc
+            .block(target)
+            .ok_or(nebula_model::DocError::BlockNotFound(target))?;
+        let offset = target_block.text.len();
+        if !after.is_empty() {
+            if target_block.kind.has_text() && target_block.kind != BlockKind::Code {
+                self.doc
+                    .set_text(target, &format!("{}{after}", target_block.text))?;
+                self.doc.add_spans(target, &after_spans, offset)?;
+            } else {
+                let tail = self
+                    .doc
+                    .insert_after(target, BlockKind::Paragraph, &after)?;
+                self.doc.add_spans(tail, &after_spans, 0)?;
+            }
+        }
+        self.doc.checkpoint();
+        self.pending_focus = Some((target, offset));
+        Ok(())
+    }
+
+    // Seleção de blocos
+
+    fn selected_rows(&self) -> Option<RangeInclusive<usize>> {
+        let (anchor, head) = self.block_selection?;
+        Some(anchor.min(head)..=anchor.max(head))
+    }
+
+    fn is_block_selected(&self, index: usize) -> bool {
+        self.selected_rows()
+            .is_some_and(|rows| rows.contains(&index))
+    }
+
+    /// Seleciona blocos inteiros: tira o foco do texto e passa para o editor.
+    fn select_blocks(
+        &mut self,
+        anchor: usize,
+        head: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rows.is_empty() {
+            return;
+        }
+        let last = self.rows.len() - 1;
+        self.slash = None;
+        self.selection = None;
+        self.cursor_link = None;
+        self.block_selection = Some((anchor.min(last), head.min(last)));
+        self.focus_handle.focus(window, cx);
+        cx.notify();
+    }
+
+    fn selected_ids(&self) -> Vec<BlockId> {
+        self.selected_rows()
+            .map(|rows| {
+                rows.filter_map(|index| self.rows.get(index))
+                    .map(|row| row.block.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// O Markdown dos blocos selecionados (com os filhos que estão no meio).
+    fn selection_markdown(&self) -> String {
+        let blocks: Vec<Block> = self
+            .selected_rows()
+            .map(|rows| {
+                rows.filter_map(|index| self.rows.get(index))
+                    .map(|row| row.block.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        to_markdown(&blocks)
+    }
+
+    fn delete_selected_blocks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rows) = self.selected_rows() else {
+            return;
+        };
+        let first = *rows.start();
+        self.doc.checkpoint();
+        for id in self.selected_ids() {
+            self.doc.delete(id).ok();
+        }
+        self.doc.checkpoint();
+        self.block_selection = None;
+        self.sync(window, cx);
+        // O cursor vai para o fim do bloco de cima (ou o primeiro que sobrou).
+        let target = first
+            .checked_sub(1)
+            .and_then(|index| self.rows.get(index))
+            .or_else(|| self.rows.get(first))
+            .map(|row| (row.block.id, first > 0));
+        if let Some((id, end)) = target {
+            self.focus_block(id, if end { None } else { Some(0) }, window, cx);
+        }
+        self.changed(cx);
+    }
+
+    /// Teclas com blocos selecionados (o foco está no editor, não num campo).
+    fn on_selection_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((anchor, head)) = self.block_selection else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        let modifiers = &keystroke.modifiers;
+        let secondary = modifiers.secondary(cx);
+        let last = self.rows.len().saturating_sub(1);
+        match (keystroke.key.as_str(), secondary, modifiers.shift) {
+            ("up", false, false) => {
+                let to = anchor.min(head).saturating_sub(1);
+                self.select_blocks(to, to, window, cx);
+            }
+            ("down", false, false) => {
+                let to = (anchor.max(head) + 1).min(last);
+                self.select_blocks(to, to, window, cx);
+            }
+            ("up", false, true) => self.select_blocks(anchor, head.saturating_sub(1), window, cx),
+            ("down", false, true) => self.select_blocks(anchor, (head + 1).min(last), window, cx),
+            ("a", true, false) => self.select_blocks(0, last, window, cx),
+            ("escape", false, false) => {
+                self.block_selection = None;
+                cx.notify();
+            }
+            ("enter", false, false) => {
+                let row = self
+                    .rows
+                    .get(head)
+                    .map(|row| (row.block.id, row.block.kind.has_text()));
+                self.block_selection = None;
+                if let Some((id, true)) = row {
+                    self.focus_block(id, None, window, cx);
+                }
+                cx.notify();
+            }
+            ("backspace" | "delete", false, false) => self.delete_selected_blocks(window, cx),
+            ("c" | "x", true, false) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(self.selection_markdown()));
+                if keystroke.key == "x" {
+                    self.delete_selected_blocks(window, cx);
+                }
+            }
+            ("z", true, redo) => {
+                self.block_selection = None;
+                self.undo_or_redo(redo, window, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    /// Tab / Shift+Tab com blocos selecionados.
+    fn indent_selection(&mut self, delta: i8, window: &mut Window, cx: &mut Context<Self>) {
+        if self.block_selection.is_none() {
+            return;
+        }
+        self.doc.checkpoint();
+        let mut changed = false;
+        for id in self.selected_ids() {
+            changed |= self.doc.indent(id, delta).unwrap_or(false);
+        }
+        self.doc.checkpoint();
+        if changed {
+            self.sync(window, cx);
+            self.changed(cx);
         }
     }
 
@@ -794,6 +1068,41 @@ impl PageEditor {
         self.leave_block(id, direction, window, cx);
     }
 
+    /// ⇧↑ na primeira linha (ou ⇧↓ na última) passa a selecionar blocos.
+    fn on_shift_vertical(
+        &mut self,
+        id: BlockId,
+        index: usize,
+        direction: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.link_edit.is_some() || self.slash_open_in(id) {
+            return;
+        }
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let input = row.input.read(cx);
+        let map = input.display_map();
+        let cursor_row = map.offset_to_display_row(input.cursor(), false);
+        let at_edge = if direction < 0 {
+            cursor_row == 0
+        } else {
+            cursor_row + 1 >= map.display_row_count()
+        };
+        if !at_edge {
+            return;
+        }
+        cx.stop_propagation();
+        let head = if direction < 0 {
+            index.saturating_sub(1)
+        } else {
+            (index + 1).min(self.rows.len().saturating_sub(1))
+        };
+        self.select_blocks(index, head, window, cx);
+    }
+
     fn on_horizontal(
         &mut self,
         id: BlockId,
@@ -951,6 +1260,16 @@ impl PageEditor {
             .on_drag(DraggedBlock { id, label }, |dragged, _, _, cx| {
                 cx.new(|_| dragged.clone())
             })
+            // Clicar na alça seleciona o bloco; com ⇧, estende a seleção.
+            .on_click(
+                cx.listener(move |this, event: &gpui_kit::ClickEvent, window, cx| {
+                    let anchor = match (this.block_selection, event.modifiers().shift) {
+                        (Some((anchor, _)), true) => anchor,
+                        _ => index,
+                    };
+                    this.select_blocks(anchor, index, window, cx);
+                }),
+            )
             .child(Icon::new(gpui_kit::assets::IconName::GripVertical).xsmall());
 
         let row = self.render_row(index, number, cx);
@@ -978,6 +1297,18 @@ impl PageEditor {
             .w_full()
             .ml(px(-HANDLE_GUTTER))
             .pl(px(HANDLE_GUTTER))
+            .when(self.is_block_selected(index), |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left(px(HANDLE_GUTTER - 6.))
+                        .right(px(-6.))
+                        .rounded_md()
+                        .bg(accent_gradient_alpha(0.14)),
+                )
+            })
             .child(handle)
             .child(row)
             .child(
@@ -1189,13 +1520,42 @@ impl PageEditor {
             .capture_action(cx.listener(move |this, _: &MoveRight, window, cx| {
                 this.on_horizontal(id, 1, window, cx)
             }))
-            .capture_action(cx.listener(move |this, _: &Escape, _, cx| {
+            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
                 if this.slash.as_ref().is_some_and(|menu| menu.block == id) {
                     cx.stop_propagation();
                     this.slash = None;
                     cx.notify();
+                } else if this.link_edit.is_none() {
+                    // Esc num bloco seleciona o bloco inteiro.
+                    cx.stop_propagation();
+                    this.select_blocks(index, index, window, cx);
                 }
             }))
+            .capture_action(
+                cx.listener(move |this, _: &Paste, window, cx| this.on_paste(id, window, cx)),
+            )
+            .capture_action(cx.listener(move |this, _: &SelectAll, window, cx| {
+                // ⌘A com o texto todo já selecionado seleciona todos os blocos.
+                let Some(row) = this.row(id) else {
+                    return;
+                };
+                let range = row.input.read(cx).selected_range();
+                if range == (0..row.block.text.len()) {
+                    cx.stop_propagation();
+                    let last = this.rows.len().saturating_sub(1);
+                    this.select_blocks(0, last, window, cx);
+                }
+            }))
+            .capture_action(cx.listener(
+                move |this, _: &gpui_kit::base::actions::SelectUp, window, cx| {
+                    this.on_shift_vertical(id, index, -1, window, cx)
+                },
+            ))
+            .capture_action(cx.listener(
+                move |this, _: &gpui_kit::base::actions::SelectDown, window, cx| {
+                    this.on_shift_vertical(id, index, 1, window, cx)
+                },
+            ))
             .relative()
             .children(marker)
             .child(body)
@@ -1566,7 +1926,20 @@ impl Render for PageEditor {
         v_flex()
             .id("page-editor")
             .test_support()
-            .key_context(crate::EDITOR_CONTEXT)
+            .key_context(if self.block_selection.is_some() {
+                // Mais fundo que o Root: Tab indenta em vez de passar o foco.
+                concat!("PageEditor", " ", "BlockSelection")
+            } else {
+                crate::EDITOR_CONTEXT
+            })
+            .on_action(cx.listener(|this, _: &crate::IndentBlocks, window, cx| {
+                this.indent_selection(1, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &crate::OutdentBlocks, window, cx| {
+                this.indent_selection(-1, window, cx)
+            }))
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::on_selection_key))
             .w_full()
             .on_action(
                 cx.listener(|this, _: &ToggleBold, _, cx| this.toggle_format(Mark::Bold, cx)),
@@ -1680,6 +2053,7 @@ mod tests {
 
     fn open(cx: &mut TestAppContext, doc: PageDoc) -> (WindowHandle<Root>, Entity<PageEditor>) {
         cx.update(gpui_kit::init);
+        cx.update(crate::init);
         let mut editor = None;
         let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
             let view = cx.new(|cx| PageEditor::new(doc, window, cx));
@@ -2214,5 +2588,135 @@ mod tests {
         // ⌘Z desfaz o arrasto.
         type_keys(cx, window, &["[cmd-z]"]);
         assert_eq!(blocks(cx, &editor)[0].2, "A");
+    }
+
+    fn set_clipboard(cx: &mut TestAppContext, text: &str) {
+        let text = text.to_string();
+        cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+    }
+
+    fn clipboard(cx: &mut TestAppContext) -> String {
+        cx.update(|cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap_or_default()
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn pasting_markdown_into_an_empty_block_creates_blocks(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        set_clipboard(
+            cx,
+            "## Instalar\n- rode `cargo build`\n- [x] pronto\n```sh\nls -la\n```",
+        );
+        type_keys(cx, window, &["[cmd-v]"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [
+                (BlockKind::Heading2, 0, "Instalar".into()),
+                (BlockKind::Bullet, 0, "rode cargo build".into()),
+                (BlockKind::Todo, 0, "pronto".into()),
+                (BlockKind::Code, 0, "ls -la".into()),
+            ]
+        );
+        assert!(spans(cx, &editor, 1)[0].marks.code);
+        // O cursor fica no fim do último bloco colado.
+        type_keys(cx, window, &["!"]);
+        assert_eq!(blocks(cx, &editor)[3].2, "ls -la!");
+    }
+
+    #[gpui_kit::test]
+    async fn pasting_in_the_middle_wraps_around_the_cursor(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["antes depois"]);
+        for _ in 0.."depois".len() {
+            type_keys(cx, window, &["[left]"]);
+        }
+        set_clipboard(cx, "um\n- dois\ntrês");
+        type_keys(cx, window, &["[cmd-v]"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [
+                p("antes um"),
+                (BlockKind::Bullet, 0, "dois".into()),
+                p("trêsdepois"),
+            ]
+        );
+        // Uma linha só continua colando dentro do bloco.
+        set_clipboard(cx, "X");
+        type_keys(cx, window, &["[cmd-v]"]);
+        assert_eq!(blocks(cx, &editor)[2], p("trêsXdepois"));
+    }
+
+    #[gpui_kit::test]
+    async fn escape_selects_blocks_to_copy_and_delete(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Heading1, 0, "Título"),
+            (BlockKind::Bullet, 0, "um"),
+            (BlockKind::Bullet, 0, "dois"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        let selection =
+            |cx: &mut TestAppContext| editor.read_with(cx, |editor, _| editor.selected_rows());
+        type_keys(cx, window, &["[escape]"]);
+        assert_eq!(selection(cx), Some(0..=0));
+        type_keys(cx, window, &["[shift-down]", "[cmd-c]"]);
+        assert_eq!(selection(cx), Some(0..=1));
+        assert_eq!(clipboard(cx), "# Título\n- um");
+
+        type_keys(cx, window, &["[backspace]"]);
+        assert_eq!(blocks(cx, &editor), [(BlockKind::Bullet, 0, "dois".into())]);
+        assert_eq!(selection(cx), None);
+        type_keys(cx, window, &["[cmd-z]"]);
+        assert_eq!(blocks(cx, &editor).len(), 3, "⌘Z devolve os blocos");
+    }
+
+    #[gpui_kit::test]
+    async fn cmd_a_twice_selects_every_block(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "um"),
+            (BlockKind::Paragraph, 0, "dois"),
+            (BlockKind::Paragraph, 0, "três"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        type_keys(cx, window, &["[cmd-a]"]);
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selected_rows()),
+            None,
+            "1º ⌘A: o texto"
+        );
+        type_keys(cx, window, &["[cmd-a]"]);
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selected_rows()),
+            Some(0..=2)
+        );
+        type_keys(cx, window, &["[cmd-x]"]);
+        assert_eq!(clipboard(cx), "um\ndois\ntrês");
+        assert_eq!(blocks(cx, &editor), [p("")]);
+    }
+
+    #[gpui_kit::test]
+    async fn shift_arrows_at_the_edge_start_a_block_selection(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Bullet, 0, "a"),
+            (BlockKind::Bullet, 0, "b"),
+            (BlockKind::Bullet, 0, "c"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        type_keys(cx, window, &["[down]", "[shift-down]"]);
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selected_rows()),
+            Some(1..=2)
+        );
+        type_keys(cx, window, &["[tab]"]);
+        let indents: Vec<u8> = blocks(cx, &editor).iter().map(|block| block.1).collect();
+        assert_eq!(indents, [0, 1, 1]);
+        type_keys(cx, window, &["[enter]", "!"]);
+        assert_eq!(
+            blocks(cx, &editor)[2].2,
+            "c!",
+            "Enter volta a editar a ponta"
+        );
     }
 }

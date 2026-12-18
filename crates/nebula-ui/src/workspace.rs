@@ -774,6 +774,7 @@ mod tests {
 
     fn open_with(cx: &mut TestAppContext, store: Store) -> (WindowHandle<Root>, Entity<Workspace>) {
         cx.update(gpui_kit::init);
+        cx.update(nebula_editor::init);
         let mut workspace = None;
         let window = cx.open_window(size(px(1100.), px(760.)), |window, cx| {
             let view = cx.new(|cx| Workspace::new(store, window, cx));

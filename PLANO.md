@@ -102,11 +102,11 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 
 ### Fase 2 — Editor de blocos (núcleo, ≈3–4 semanas)
 - [x] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider. *(toggle fica para depois)*
-- [ ] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(dentro do bloco e setas entre blocos feitos; falta selecionar vários blocos)*
+- [x] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(blocos inteiros por teclado: Esc, ⇧↑/⇧↓, ⌘A; copiar/colar como Markdown. Arrastar o mouse por vários blocos fica para a Fase 7)*
 - [x] **Slash menu** (`/`) para inserir qualquer bloco.
 - [x] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
 - [x] Formatação inline (`⌘B/I/E`, links) e menu flutuante ao selecionar texto.
-- [ ] Arrastar blocos (handle `⋮⋮`), indentar/desindentar (Tab/Shift+Tab). *(indentar feito)*
+- [x] Arrastar blocos (handle `⋮⋮`), indentar/desindentar (Tab/Shift+Tab).
 - [x] Undo/redo via Loro.
 
 ### Fase 3 — Code blocks de primeira classe (≈1–2 semanas)
@@ -174,7 +174,7 @@ Nada de copiar código ou assets proprietários.
 
 ## 7. Próximos passos imediatos
 
-Fases 0 e 1 concluídas; Fase 2 em andamento. Próximos:
+Fases 0, 1 e 2 concluídas (o bloco toggle ficou para depois). Próximos:
 
-1. Arrastar blocos e selecionar vários blocos (copiar/colar entre blocos).
+1. Fase 3: blocos de código com highlight tree-sitter, seletor de linguagem e copiar.
 2. Repositório remoto, para a CI rodar.

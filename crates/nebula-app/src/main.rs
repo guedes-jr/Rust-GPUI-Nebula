@@ -18,6 +18,7 @@ fn main() {
         .with_assets(nebula_ui::Assets)
         .run(|cx: &mut App| {
             gpui_kit::init(cx);
+            nebula_editor::init(cx);
             if let Err(error) = nebula_theme::init(cx) {
                 eprintln!("nebula: falha ao aplicar o tema: {error:#}");
             }

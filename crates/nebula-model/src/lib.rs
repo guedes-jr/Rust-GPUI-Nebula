@@ -7,6 +7,7 @@
 
 mod block;
 pub mod fuzzy;
+pub mod markdown;
 mod marks;
 mod page;
 

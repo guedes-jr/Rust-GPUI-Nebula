@@ -20,7 +20,10 @@ use loro::{
 };
 use uuid::Uuid;
 
-use crate::marks::{self, Mark, Span};
+use crate::{
+    markdown::ParsedBlock,
+    marks::{self, Mark, Span},
+};
 
 /// Indentação máxima de um bloco.
 pub const MAX_INDENT: u8 = 8;
@@ -264,6 +267,16 @@ impl PageDoc {
                 0,
                 "> vira citação, ! destaque, ``` código e --- divisória",
             ),
+            (
+                Bullet,
+                0,
+                "Arraste pela alça ⋮⋮ à esquerda para mover; Esc seleciona o bloco inteiro",
+            ),
+            (
+                Bullet,
+                0,
+                "Cole Markdown e ele vira blocos; copie blocos e eles viram Markdown",
+            ),
             (Todo, 0, "Marque esta tarefa"),
             (Heading2, 0, "Atalhos"),
             (Numbered, 0, &search),
@@ -307,6 +320,41 @@ impl PageDoc {
             }
         }
         Self::wrap_with_history(doc.doc)
+    }
+
+    /// Página com os blocos lidos de Markdown.
+    pub fn from_parsed(blocks: &[ParsedBlock]) -> Self {
+        let mut this = Self::wrap(LoroDoc::new());
+        if this.insert_parsed(0, blocks).is_err() || this.is_empty() {
+            this.insert_raw(0, BlockKind::Paragraph, 0, "")
+                .expect("documento novo aceita um bloco");
+        }
+        this.doc.commit();
+        Self::wrap_with_history(this.doc)
+    }
+
+    /// Insere blocos lidos de Markdown a partir de `index`. Devolve os ids.
+    pub fn insert_parsed(
+        &mut self,
+        index: usize,
+        blocks: &[ParsedBlock],
+    ) -> DocResult<Vec<BlockId>> {
+        let mut ids = Vec::with_capacity(blocks.len());
+        let start = index.min(self.len());
+        for (offset, parsed) in blocks.iter().enumerate() {
+            let id = self.insert_raw(start + offset, parsed.kind, parsed.indent, &parsed.text)?;
+            let (_, map) = self.map_of(id)?;
+            if parsed.checked {
+                map.insert("checked", true)?;
+            }
+            if !parsed.lang.is_empty() {
+                map.insert("lang", parsed.lang.as_str())?;
+            }
+            Self::apply_spans(&Self::text_of(&map)?, &parsed.spans, 0)?;
+            ids.push(id);
+        }
+        self.commit();
+        Ok(ids)
     }
 
     /// Lê o snapshot gravado por [`PageDoc::snapshot`].
@@ -768,6 +816,15 @@ impl PageDoc {
                 text.mark_utf8(range.clone(), marks::LINK_KEY, url.as_str())?;
             }
         }
+        Ok(())
+    }
+
+    /// Aplica `spans` ao texto do bloco, deslocados `offset` bytes (para colar
+    /// texto formatado no meio de um bloco).
+    pub fn add_spans(&mut self, id: BlockId, spans: &[Span], offset: usize) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        Self::apply_spans(&Self::text_of(&map)?, spans, offset)?;
+        self.commit();
         Ok(())
     }
 
