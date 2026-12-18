@@ -7,10 +7,12 @@
 
 mod block;
 pub mod fuzzy;
+mod marks;
 mod page;
 
 pub use block::{
     Block, BlockId, BlockKind, DocError, DocResult, MAX_INDENT, PageDoc, markdown_shortcut,
 };
+pub use marks::{InlineShortcut, Mark, Marks, Span, covers, inline_shortcut, marks_at};
 
 pub use page::{PageId, PageMeta, PageTree, Placement, TreeError, Uuid, now_millis};

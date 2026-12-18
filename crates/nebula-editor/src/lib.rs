@@ -6,6 +6,11 @@
 //! bloco ao outro, atalhos Markdown mudam o tipo e ⌘Z desfaz pelo Loro.
 
 mod editor;
+mod format;
 mod slash;
 
 pub use editor::{EditorEvent, PageEditor};
+pub use format::{EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike};
+
+/// Contexto de teclado do editor, para os atalhos de formatação.
+pub const EDITOR_CONTEXT: &str = "PageEditor";

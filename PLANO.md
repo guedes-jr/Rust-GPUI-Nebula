@@ -105,7 +105,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [ ] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(dentro do bloco e setas entre blocos feitos; falta selecionar vários blocos)*
 - [x] **Slash menu** (`/`) para inserir qualquer bloco.
 - [x] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
-- [ ] Formatação inline (`⌘B/I/E`, links) e menu flutuante ao selecionar texto.
+- [x] Formatação inline (`⌘B/I/E`, links) e menu flutuante ao selecionar texto.
 - [ ] Arrastar blocos (handle `⋮⋮`), indentar/desindentar (Tab/Shift+Tab). *(indentar feito)*
 - [x] Undo/redo via Loro.
 
@@ -176,6 +176,5 @@ Nada de copiar código ou assets proprietários.
 
 Fases 0 e 1 concluídas; Fase 2 em andamento. Próximos:
 
-1. Formatação inline (negrito, itálico, código, links) com marcas do Loro.
-2. Arrastar blocos e selecionar vários blocos.
-3. Repositório remoto, para a CI rodar.
+1. Arrastar blocos e selecionar vários blocos (copiar/colar entre blocos).
+2. Repositório remoto, para a CI rodar.

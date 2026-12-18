@@ -20,6 +20,8 @@ use loro::{
 };
 use uuid::Uuid;
 
+use crate::marks::{self, Mark, Span};
+
 /// Indentação máxima de um bloco.
 pub const MAX_INDENT: u8 = 8;
 /// Tempo em que edições seguidas viram um passo só de desfazer, em ms.
@@ -143,6 +145,8 @@ pub struct Block {
     pub checked: bool,
     /// Linguagem de um bloco de código, `""` quando não definida.
     pub lang: String,
+    /// Trechos formatados do texto (negrito, links…), em ordem.
+    pub spans: Vec<Span>,
 }
 
 /// Erros do documento.
@@ -243,6 +247,11 @@ impl PageDoc {
             ),
             (Heading2, 0, "Escrevendo"),
             (Bullet, 0, "Digite / para escolher o tipo de bloco"),
+            (
+                Bullet,
+                0,
+                "Selecione texto para negrito, itálico, código, tachado ou link (⌘B ⌘I ⌘E ⌘K)",
+            ),
             (Bullet, 0, "# , ## ou ### seguidos de espaço viram títulos"),
             (Bullet, 0, "- vira lista, 1. lista numerada e [] tarefa"),
             (
@@ -267,14 +276,37 @@ impl PageDoc {
             ),
             (Code, 0, "fn main() {\n    println!(\"Olá, Nebula!\");\n}"),
         ]);
-        if let Some(code) = doc.blocks().last() {
-            let id = code.id;
-            let mut doc = doc;
-            doc.set_lang(id, "rust")
+        let mut doc = doc;
+        let blocks = doc.blocks();
+        if let Some(code) = blocks.last() {
+            doc.set_lang(code.id, "rust")
                 .expect("o bloco acabou de ser criado");
-            return Self::wrap_with_history(doc.doc);
         }
-        doc
+        // Cada palavra do item de formatação aparece com a marca que descreve.
+        if let Some(item) = blocks
+            .iter()
+            .find(|block| block.text.starts_with("Selecione"))
+        {
+            let marks: [(&str, Option<Mark>); 5] = [
+                ("negrito", Some(Mark::Bold)),
+                ("itálico", Some(Mark::Italic)),
+                ("código", Some(Mark::Code)),
+                ("tachado", Some(Mark::Strike)),
+                ("link", None),
+            ];
+            for (word, mark) in marks {
+                let Some(start) = item.text.find(word) else {
+                    continue;
+                };
+                let range = start..start + word.len();
+                match mark {
+                    Some(mark) => doc.toggle_mark(item.id, range, mark).map(|_| ()),
+                    None => doc.set_link(item.id, range, Some("https://loro.dev")),
+                }
+                .expect("o bloco acabou de ser criado");
+            }
+        }
+        Self::wrap_with_history(doc.doc)
     }
 
     /// Lê o snapshot gravado por [`PageDoc::snapshot`].
@@ -290,6 +322,7 @@ impl PageDoc {
     }
 
     fn wrap(doc: LoroDoc) -> Self {
+        doc.config_text_style(marks::style_config());
         let undo = UndoManager::new(&doc);
         Self {
             doc,
@@ -349,9 +382,11 @@ impl PageDoc {
             map.get("checked"),
             Some(ValueOrContainer::Value(LoroValue::Bool(true)))
         );
-        let text = match map.get("text") {
-            Some(ValueOrContainer::Container(Container::Text(text))) => text.to_string(),
-            _ => String::new(),
+        let (text, spans) = match map.get("text") {
+            Some(ValueOrContainer::Container(Container::Text(text))) => {
+                (text.to_string(), marks::read_spans(&text))
+            }
+            _ => (String::new(), Vec::new()),
         };
         Some(Block {
             id,
@@ -360,6 +395,7 @@ impl PageDoc {
             text,
             checked,
             lang: string("lang").unwrap_or_default(),
+            spans,
         })
     }
 
@@ -559,11 +595,14 @@ impl PageDoc {
         }
 
         let tail = block.text[at..].to_string();
+        let tail_spans = marks::slice(&block.spans, at..block.text.len());
         if !tail.is_empty() {
             Self::text_of(&map)?.delete_utf8(at, tail.len())?;
         }
         let kind = block.kind.next_kind();
         let new = self.insert_raw(index + 1, kind, block.indent, &tail)?;
+        let (_, new_map) = self.map_of(new)?;
+        Self::apply_spans(&Self::text_of(&new_map)?, &tail_spans, 0)?;
         if block.kind == BlockKind::Code {
             // Enter dentro de código é quebra de linha; quem chama decide.
         }
@@ -588,11 +627,18 @@ impl PageDoc {
             return Ok(Some((id, 0)));
         }
 
-        let text = Self::text_of(&map)?.to_string();
+        let source = Self::text_of(&map)?;
+        let text = source.to_string();
+        let spans = marks::read_spans(&source);
         let target = Self::text_of(&previous_map)?;
         let offset = target.len_utf8();
         if !text.is_empty() {
             target.insert_utf8(offset, &text)?;
+            // O texto colado herdaria marcas que crescem (como o negrito no fim
+            // do bloco de cima): limpa e reaplica as dele.
+            let joined = target.to_string();
+            Self::clear_marks(&target, &joined, offset..offset + text.len())?;
+            Self::apply_spans(&target, &spans, offset)?;
         }
         self.list().delete(index, 1)?;
         self.commit();
@@ -619,6 +665,103 @@ impl PageDoc {
             self.list().mov(from, to)?;
             self.commit();
         }
+        Ok(())
+    }
+
+    // Formatação
+
+    /// Reaplica `spans` em `text`, deslocados `offset` bytes.
+    fn apply_spans(text: &LoroText, spans: &[Span], offset: usize) -> DocResult<()> {
+        for span in spans {
+            let range = span.range.start + offset..span.range.end + offset;
+            for mark in Mark::ALL {
+                if span.marks.has(mark) {
+                    text.mark_utf8(range.clone(), mark.key(), true)?;
+                }
+            }
+            if let Some(url) = &span.marks.link {
+                text.mark_utf8(range.clone(), marks::LINK_KEY, url.as_str())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Tira todas as marcas de `range`.
+    fn clear_marks(text: &LoroText, content: &str, range: std::ops::Range<usize>) -> DocResult<()> {
+        let spans = marks::read_spans(text);
+        for mark in Mark::ALL {
+            if spans.iter().any(|span| span.marks.has(mark)) {
+                Self::unmark(text, content, range.clone(), mark.key())?;
+            }
+        }
+        if spans.iter().any(|span| span.marks.link.is_some()) {
+            Self::unmark(text, content, range, marks::LINK_KEY)?;
+        }
+        Ok(())
+    }
+
+    /// `range` em fronteiras de caractere e dentro do texto, ou `None` se vazio.
+    fn clamp_range(text: &str, range: std::ops::Range<usize>) -> Option<std::ops::Range<usize>> {
+        let start = floor_char_boundary(text, range.start);
+        let end = floor_char_boundary(text, range.end.max(range.start));
+        (start < end).then_some(start..end)
+    }
+
+    fn unmark(
+        text: &LoroText,
+        content: &str,
+        range: std::ops::Range<usize>,
+        key: &str,
+    ) -> DocResult<()> {
+        // O Loro só desmarca em posições Unicode.
+        let start = content[..range.start].chars().count();
+        let end = start + content[range].chars().count();
+        text.unmark(start..end, key)?;
+        Ok(())
+    }
+
+    /// Liga a marca em `range` ou, se o trecho todo já a tem, desliga.
+    /// Devolve se a marca ficou ligada.
+    pub fn toggle_mark(
+        &mut self,
+        id: BlockId,
+        range: std::ops::Range<usize>,
+        mark: Mark,
+    ) -> DocResult<bool> {
+        let block = self.block(id).ok_or(DocError::BlockNotFound(id))?;
+        let Some(range) = Self::clamp_range(&block.text, range) else {
+            return Ok(false);
+        };
+        let (_, map) = self.map_of(id)?;
+        let text = Self::text_of(&map)?;
+        let on = !marks::covers(&block.spans, &range, |marks| marks.has(mark));
+        if on {
+            text.mark_utf8(range, mark.key(), true)?;
+        } else {
+            Self::unmark(&text, &block.text, range, mark.key())?;
+        }
+        self.commit();
+        Ok(on)
+    }
+
+    /// Liga `range` a `url`, ou tira o link com `None`.
+    pub fn set_link(
+        &mut self,
+        id: BlockId,
+        range: std::ops::Range<usize>,
+        url: Option<&str>,
+    ) -> DocResult<()> {
+        let block = self.block(id).ok_or(DocError::BlockNotFound(id))?;
+        let Some(range) = Self::clamp_range(&block.text, range) else {
+            return Ok(());
+        };
+        let (_, map) = self.map_of(id)?;
+        let text = Self::text_of(&map)?;
+        match url.map(str::trim).filter(|url| !url.is_empty()) {
+            Some(url) => text.mark_utf8(range, marks::LINK_KEY, url)?,
+            None => Self::unmark(&text, &block.text, range, marks::LINK_KEY)?,
+        }
+        self.commit();
         Ok(())
     }
 
@@ -710,6 +853,8 @@ pub fn markdown_shortcut(text: &str) -> Option<(BlockKind, usize, bool)> {
 }
 
 #[cfg(test)]
+// Listas de faixas (`[3..8]`) são o resultado esperado, não um `Vec` da faixa.
+#[allow(clippy::single_range_in_vec_init)]
 mod tests {
     use super::*;
 
@@ -888,7 +1033,96 @@ mod tests {
         let mut doc = PageDoc::welcome();
         assert!(doc.len() > 5);
         assert_eq!(doc.blocks().last().unwrap().lang, "rust");
+        let formatted = doc
+            .blocks()
+            .into_iter()
+            .find(|block| block.text.starts_with("Selecione"))
+            .unwrap();
+        assert_eq!(formatted.spans.len(), 5);
         assert!(!doc.undo());
+    }
+
+    fn bold_ranges(doc: &PageDoc, id: BlockId) -> Vec<std::ops::Range<usize>> {
+        doc.block(id)
+            .unwrap()
+            .spans
+            .into_iter()
+            .filter(|span| span.marks.bold)
+            .map(|span| span.range)
+            .collect()
+    }
+
+    #[test]
+    fn toggle_mark_marks_and_unmarks() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "ação rápida")]);
+        let id = doc.blocks()[0].id;
+        assert!(doc.toggle_mark(id, 0..5, Mark::Bold).unwrap());
+        assert_eq!(bold_ranges(&doc, id), [0..5]);
+        // Parte do trecho já em negrito: liga no resto. 9 cai no meio do "á"
+        // e é arredondado para 8.
+        assert!(doc.toggle_mark(id, 3..9, Mark::Bold).unwrap());
+        assert_eq!(bold_ranges(&doc, id), [0..8]);
+        // Tudo em negrito: desliga só o pedaço pedido.
+        assert!(!doc.toggle_mark(id, 0..3, Mark::Bold).unwrap());
+        assert_eq!(bold_ranges(&doc, id), [3..8]);
+        assert!(
+            !doc.toggle_mark(id, 4..4, Mark::Bold).unwrap(),
+            "trecho vazio não faz nada"
+        );
+    }
+
+    #[test]
+    fn marks_do_not_grow_when_typing_at_their_edge() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "ab cd")]);
+        let id = doc.blocks()[0].id;
+        doc.toggle_mark(id, 0..2, Mark::Bold).unwrap();
+        doc.toggle_mark(id, 3..5, Mark::Code).unwrap();
+        // Uma edição por vez, como o editor faz ao digitar.
+        doc.set_text(id, "abX cd").unwrap();
+        doc.set_text(id, "abX cdY").unwrap();
+        let spans = doc.block(id).unwrap().spans;
+        assert_eq!(spans[0].range, 0..2, "negrito não cresce");
+        assert!(spans[0].marks.bold);
+        assert_eq!(spans[1].range, 4..6, "código não cresce");
+    }
+
+    #[test]
+    fn links_are_set_and_removed() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "veja a doc")]);
+        let id = doc.blocks()[0].id;
+        doc.set_link(id, 7..10, Some("https://loro.dev")).unwrap();
+        let spans = doc.block(id).unwrap().spans;
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].range, 7..10);
+        assert_eq!(spans[0].marks.link.as_deref(), Some("https://loro.dev"));
+        doc.set_link(id, 7..10, None).unwrap();
+        assert!(doc.block(id).unwrap().spans.is_empty());
+    }
+
+    #[test]
+    fn split_and_merge_keep_the_formatting() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "um dois três")]);
+        let id = doc.blocks()[0].id;
+        doc.toggle_mark(id, 3..7, Mark::Bold).unwrap(); // "dois"
+        let below = doc.split(id, 5).unwrap(); // "um do" | "is três"
+        assert_eq!(bold_ranges(&doc, id), [3..5]);
+        assert_eq!(bold_ranges(&doc, below), [0..2]);
+        let (target, _) = doc.merge_with_previous(below).unwrap().unwrap();
+        assert_eq!(target, id);
+        assert_eq!(doc.block(id).unwrap().text, "um dois três");
+        assert_eq!(bold_ranges(&doc, id), [3..7]);
+    }
+
+    #[test]
+    fn formatting_survives_snapshots_and_undo() {
+        let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "texto")]);
+        let id = doc.blocks()[0].id;
+        doc.checkpoint();
+        doc.toggle_mark(id, 0..5, Mark::Italic).unwrap();
+        let restored = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+        assert!(restored.block(id).unwrap().spans[0].marks.italic);
+        assert!(doc.undo());
+        assert!(doc.block(id).unwrap().spans.is_empty());
     }
 
     #[test]

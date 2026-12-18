@@ -53,6 +53,8 @@ O workspace fica em `~/Library/Application Support/Nebula/` (macOS) ou
 | Ação | macOS | Linux |
 |---|---|---|
 | Buscar páginas e comandos | ⌘K | Ctrl+K |
+| Negrito / itálico / código / tachado | ⌘B / ⌘I / ⌘E / ⌘⇧X | Ctrl+B / Ctrl+I / Ctrl+E / Ctrl+Shift+X |
+| Link no texto selecionado | ⌘K | Ctrl+K |
 | Nova página | ⌘N | Ctrl+N |
 | Mostrar/ocultar sidebar | ⌘\ | Ctrl+\ |
 | Voltar / avançar | ⌘[ / ⌘] | Alt+← / Alt+→ |

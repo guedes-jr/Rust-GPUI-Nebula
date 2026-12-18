@@ -4,6 +4,7 @@ use gpui_kit::{
     App, Bounds, KeyBinding, Menu, MenuItem, SystemMenuType, WindowBounds, WindowOptions, actions,
     component::TitleBar, prelude::*, px, size,
 };
+use nebula_editor::{EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike};
 use nebula_storage::Store;
 use nebula_ui::{
     ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenTrash, PreviousTab,
@@ -44,6 +45,16 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(keys::NEXT_TAB, NextTab, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::PREVIOUS_TAB, PreviousTab, Some(WORKSPACE_CONTEXT)),
     ]);
+    // Formatação: valem dentro do editor (o contexto dele é mais fundo que o
+    // do workspace, então ⌘K ali edita o link; sem seleção, abre a palette).
+    let editor = Some(nebula_editor::EDITOR_CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(keys::BOLD, ToggleBold, editor),
+        KeyBinding::new(keys::ITALIC, ToggleItalic, editor),
+        KeyBinding::new(keys::CODE, ToggleCode, editor),
+        KeyBinding::new(keys::STRIKE, ToggleStrike, editor),
+        KeyBinding::new(keys::PALETTE, EditLink, editor),
+    ]);
     // ⌘1…⌘9 (Alt+1…9 no Linux): ⌘9 vai para a última aba.
     cx.bind_keys(
         keys::TAB_NUMBERS.iter().enumerate().map(|(index, keys)| {
@@ -61,6 +72,10 @@ mod keys {
     pub const GO_BACK: &str = "cmd-[";
     pub const GO_FORWARD: &str = "cmd-]";
     pub const PALETTE: &str = "cmd-k";
+    pub const BOLD: &str = "cmd-b";
+    pub const ITALIC: &str = "cmd-i";
+    pub const CODE: &str = "cmd-e";
+    pub const STRIKE: &str = "cmd-shift-x";
     pub const NEW_TAB: &str = "cmd-t";
     pub const CLOSE_TAB: &str = "cmd-w";
     pub const NEXT_TAB: &str = "cmd-shift-]";
@@ -78,6 +93,10 @@ mod keys {
     pub const GO_BACK: &str = "alt-left";
     pub const GO_FORWARD: &str = "alt-right";
     pub const PALETTE: &str = "ctrl-k";
+    pub const BOLD: &str = "ctrl-b";
+    pub const ITALIC: &str = "ctrl-i";
+    pub const CODE: &str = "ctrl-e";
+    pub const STRIKE: &str = "ctrl-shift-x";
     pub const NEW_TAB: &str = "ctrl-t";
     pub const CLOSE_TAB: &str = "ctrl-w";
     pub const NEXT_TAB: &str = "ctrl-pagedown";

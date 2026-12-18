@@ -295,6 +295,7 @@ impl Workspace {
                 self.dirty_content.insert(id);
                 self.changed(cx);
             }
+            EditorEvent::OpenCommandPalette => self.toggle_palette(window, cx),
             EditorEvent::NavigateBack => self.go_back(&GoBack, window, cx),
             EditorEvent::NavigateForward => self.go_forward(&GoForward, window, cx),
             EditorEvent::FocusTitle => {

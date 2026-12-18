@@ -4896,6 +4896,7 @@ name = "nebula-app"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "nebula-editor",
  "nebula-storage",
  "nebula-theme",
  "nebula-ui",

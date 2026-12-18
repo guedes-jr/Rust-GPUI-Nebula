@@ -6,8 +6,9 @@ use gpui_kit::{
     component::{
         Icon, IconName, Sizable, h_flex,
         input::{
-            Backspace, Enter, Escape, Indent, IndentInline, InputEvent, MoveDown, MoveLeft,
-            MoveRight, MoveUp, Outdent, OutdentInline, Redo, Textarea, TextareaState, Undo,
+            Backspace, Enter, Escape, Indent, IndentInline, Input, InputEvent, InputState,
+            MoveDown, MoveLeft, MoveRight, MoveUp, Outdent, OutdentInline, Redo, Textarea,
+            TextareaState, Undo,
         },
         v_flex,
     },
@@ -15,10 +16,15 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use nebula_model::{Block, BlockId, BlockKind, PageDoc, markdown_shortcut};
+use nebula_model::{
+    Block, BlockId, BlockKind, Mark, PageDoc, covers, inline_shortcut, markdown_shortcut,
+};
 use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
 
-use crate::slash::{self, SlashItem};
+use crate::{
+    format::{self, EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike},
+    slash::{self, SlashItem},
+};
 
 /// Recuo por nível de indentação.
 const INDENT_WIDTH: f32 = 24.;
@@ -38,11 +44,21 @@ pub enum EditorEvent {
     NavigateForward,
     /// ↑ no primeiro bloco: o foco sobe para o título da página.
     FocusTitle,
+    /// ⌘K sem texto selecionado: quem hospeda abre a command palette.
+    OpenCommandPalette,
 }
 
 struct Row {
     block: Block,
     input: Entity<TextareaState>,
+    _subscriptions: [Subscription; 2],
+}
+
+/// Edição do link de um trecho, no campo da barra de formatação.
+struct LinkEdit {
+    block: BlockId,
+    range: std::ops::Range<usize>,
+    input: Entity<InputState>,
     _subscription: Subscription,
 }
 
@@ -52,6 +68,11 @@ pub struct PageEditor {
     rows: Vec<Row>,
     focused: Option<BlockId>,
     slash: Option<SlashMenu>,
+    /// Texto selecionado no bloco com foco: mostra a barra de formatação.
+    selection: Option<(BlockId, std::ops::Range<usize>)>,
+    /// Link sob o cursor (sem seleção): mostra o link com "Abrir".
+    cursor_link: Option<(BlockId, std::ops::Range<usize>, String)>,
+    link_edit: Option<LinkEdit>,
 }
 
 /// Slash menu aberto num bloco.
@@ -72,6 +93,9 @@ impl PageEditor {
             rows: Vec::new(),
             focused: None,
             slash: None,
+            selection: None,
+            cursor_link: None,
+            link_edit: None,
         };
         this.sync(window, cx);
         this
@@ -130,6 +154,9 @@ impl PageEditor {
                         row.input
                             .update(cx, |input, cx| input.set_value(text, window, cx));
                     }
+                    let decorations = format::decorations(&block.spans);
+                    row.input
+                        .update(cx, |input, cx| input.set_decorations(decorations, cx));
                     if row.block.kind != block.kind {
                         let placeholder = placeholder(block.kind, self.focused == Some(block.id));
                         row.input.update(cx, |input, cx| {
@@ -159,17 +186,19 @@ impl PageEditor {
                 .soft_wrap(true)
                 .placeholder(placeholder(kind, false));
             state.set_value(text, window, cx);
+            state.set_decorations(format::decorations(&block.spans), cx);
             state
         });
         let id = block.id;
-        let subscription =
-            cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
-                this.on_input_event(id, input, event, window, cx)
-            });
+        let events = cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
+            this.on_input_event(id, input, event, window, cx)
+        });
+        // O campo avisa quando a seleção ou o cursor mudam.
+        let observe = cx.observe(&input, move |this, _, cx| this.selection_changed(id, cx));
         Row {
             block,
             input,
-            _subscription: subscription,
+            _subscriptions: [events, observe],
         }
     }
 
@@ -196,6 +225,11 @@ impl PageEditor {
             InputEvent::Blur => {
                 if self.focused == Some(id) {
                     self.focused = None;
+                }
+                if self.link_edit.is_none() {
+                    self.selection = None;
+                    self.cursor_link = None;
+                    cx.notify();
                 }
                 self.update_placeholder(id, false, window, cx);
             }
@@ -271,9 +305,192 @@ impl PageEditor {
         }
 
         let cursor = self.rows[index].input.read(cx).cursor();
+        // Atalhos inline: **negrito**, *itálico*, `código`, ~~tachado~~.
+        if self.rows[index].block.kind != BlockKind::Code
+            && let Some(shortcut) = inline_shortcut(&value, cursor)
+        {
+            self.doc.checkpoint();
+            let marked = self.doc.set_text(id, &shortcut.text).and_then(|()| {
+                let on = self
+                    .doc
+                    .toggle_mark(id, shortcut.range.clone(), shortcut.mark)?;
+                if !on {
+                    self.doc
+                        .toggle_mark(id, shortcut.range.clone(), shortcut.mark)?;
+                }
+                Ok(())
+            });
+            self.doc.checkpoint();
+            if marked.is_ok() {
+                self.slash = None;
+                self.sync(window, cx);
+                self.focus_block(id, Some(shortcut.range.end), window, cx);
+                self.changed(cx);
+            }
+            return;
+        }
+
         self.track_slash(id, &self.rows[index].block.text.clone(), &value, cursor);
         if self.doc.set_text(id, &value).is_ok() {
             self.rows[index].block.text = value;
+            self.refresh_spans(id, cx);
+            self.changed(cx);
+        }
+    }
+
+    /// Relê do documento os trechos formatados do bloco e redesenha as marcas.
+    fn refresh_spans(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        let Some(spans) = self.doc.block(id).map(|block| block.spans) else {
+            return;
+        };
+        let Some(index) = self.row_index(id) else {
+            return;
+        };
+        if self.rows[index].block.spans != spans {
+            let decorations = format::decorations(&spans);
+            self.rows[index]
+                .input
+                .update(cx, |input, cx| input.set_decorations(decorations, cx));
+            self.rows[index].block.spans = spans;
+        }
+    }
+
+    /// A seleção ou o cursor do campo mudaram: atualiza a barra de formatação
+    /// e o aviso de link.
+    fn selection_changed(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        if self.focused != Some(id) || self.link_edit.is_some() {
+            return;
+        }
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        let range = row.input.read(cx).selected_range();
+        let selection =
+            (!range.is_empty() && row.block.kind != BlockKind::Code).then(|| (id, range.clone()));
+        let cursor_link = if range.is_empty() {
+            row.block
+                .spans
+                .iter()
+                .find(|span| span.range.start < range.start && range.start < span.range.end)
+                .and_then(|span| {
+                    span.marks
+                        .link
+                        .clone()
+                        .map(|url| (id, span.range.clone(), url))
+                })
+        } else {
+            None
+        };
+        if selection != self.selection || cursor_link != self.cursor_link {
+            self.selection = selection;
+            self.cursor_link = cursor_link;
+            cx.notify();
+        }
+    }
+
+    // Formatação
+
+    fn toggle_format(&mut self, mark: Mark, cx: &mut Context<Self>) {
+        let Some((id, range)) = self.current_selection(cx) else {
+            return;
+        };
+        self.doc.checkpoint();
+        let result = self.doc.toggle_mark(id, range, mark);
+        self.doc.checkpoint();
+        if result.is_ok() {
+            self.refresh_spans(id, cx);
+            self.changed(cx);
+        }
+    }
+
+    /// Bloco e trecho selecionados agora, lidos do campo com foco.
+    fn current_selection(&self, cx: &Context<Self>) -> Option<(BlockId, std::ops::Range<usize>)> {
+        let id = self.focused?;
+        let row = self.row(id)?;
+        let range = row.input.read(cx).selected_range();
+        (!range.is_empty()).then_some((id, range))
+    }
+
+    fn edit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, range)) = self
+            .current_selection(cx)
+            .or_else(|| self.selection.clone())
+        else {
+            cx.emit(EditorEvent::OpenCommandPalette);
+            return;
+        };
+        let spans = self
+            .row(id)
+            .map(|row| row.block.spans.clone())
+            .unwrap_or_default();
+        if covers(&spans, &range, |marks| marks.link.is_some()) {
+            // Já é link: ⌘K tira.
+            self.doc.checkpoint();
+            if self.doc.set_link(id, range, None).is_ok() {
+                self.refresh_spans(id, cx);
+                self.changed(cx);
+            }
+            return;
+        }
+        let input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Cole um link e aperte Enter"));
+        let subscription =
+            cx.subscribe_in(
+                &input,
+                window,
+                |this, input, event, window, cx| match event {
+                    InputEvent::PressEnter { .. } => {
+                        let url = input.read(cx).value().to_string();
+                        this.finish_link(Some(url), window, cx);
+                    }
+                    InputEvent::Blur => this.finish_link(None, window, cx),
+                    InputEvent::Change | InputEvent::Focus => {}
+                },
+            );
+        input.update(cx, |input, cx| input.focus(window, cx));
+        self.selection = Some((id, range.clone()));
+        self.link_edit = Some(LinkEdit {
+            block: id,
+            range,
+            input,
+            _subscription: subscription,
+        });
+        cx.notify();
+    }
+
+    /// Fecha a edição de link; com `Some(url)`, aplica.
+    fn finish_link(&mut self, url: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.link_edit.take() else {
+            return;
+        };
+        if let Some(url) = url.filter(|url| !url.trim().is_empty()) {
+            self.doc.checkpoint();
+            if self
+                .doc
+                .set_link(edit.block, edit.range.clone(), Some(&url))
+                .is_ok()
+            {
+                self.refresh_spans(edit.block, cx);
+                self.changed(cx);
+            }
+        }
+        self.selection = None;
+        if let Some(row) = self.row(edit.block) {
+            let range = edit.range.clone();
+            row.input.update(cx, |input, cx| {
+                input.focus(window, cx);
+                input.set_selections(vec![(range.end..range.end, false)], cx);
+            });
+            self.focused = Some(edit.block);
+        }
+        cx.notify();
+    }
+
+    fn remove_link(&mut self, id: BlockId, range: std::ops::Range<usize>, cx: &mut Context<Self>) {
+        self.doc.checkpoint();
+        if self.doc.set_link(id, range, None).is_ok() {
+            self.cursor_link = None;
+            self.refresh_spans(id, cx);
             self.changed(cx);
         }
     }
@@ -404,6 +621,10 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As teclas do campo de link (filho desta linha) não são do bloco.
+        if self.link_edit.is_some() {
+            return;
+        }
         if self.slash_open_in(id) {
             cx.stop_propagation();
             let selected = self.slash.as_ref().map_or(0, |menu| menu.selected);
@@ -453,6 +674,10 @@ impl PageEditor {
     }
 
     fn on_backspace(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        // As teclas do campo de link (filho desta linha) não são do bloco.
+        if self.link_edit.is_some() {
+            return;
+        }
         let Some(row) = self.row(id) else {
             return;
         };
@@ -485,6 +710,10 @@ impl PageEditor {
     }
 
     fn on_indent(&mut self, id: BlockId, delta: i8, window: &mut Window, cx: &mut Context<Self>) {
+        // As teclas do campo de link (filho desta linha) não são do bloco.
+        if self.link_edit.is_some() {
+            return;
+        }
         let Some(row) = self.row(id) else {
             return;
         };
@@ -508,6 +737,10 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As teclas do campo de link (filho desta linha) não são do bloco.
+        if self.link_edit.is_some() {
+            return;
+        }
         if self.slash_open_in(id) {
             cx.stop_propagation();
             self.move_slash_selection(direction, cx);
@@ -538,6 +771,10 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // As teclas do campo de link (filho desta linha) não são do bloco.
+        if self.link_edit.is_some() {
+            return;
+        }
         let Some(row) = self.row(id) else {
             return;
         };
@@ -579,6 +816,10 @@ impl PageEditor {
     }
 
     fn undo_or_redo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // As teclas do campo de link (filho desta linha) não são do bloco.
+        if self.link_edit.is_some() {
+            return;
+        }
         cx.stop_propagation();
         let focused = self.focused;
         let changed = if redo {
@@ -628,6 +869,8 @@ impl PageEditor {
         }
 
         let style = TextStyle::of(block.kind);
+        // Menus abrem logo abaixo da primeira linha do bloco.
+        let row_height = style.line_height + style.space_above;
         // XSmall é o menor padding interno do campo (4px dos lados, 0 em cima e
         // embaixo); a margem negativa alinha o texto com o título da página.
         let text = Textarea::new(&row.input)
@@ -812,8 +1055,23 @@ impl PageEditor {
             .children(marker)
             .child(body)
             .when(self.slash_open_in(id), |this| {
-                this.child(self.render_slash_menu(style.line_height + 6., cx))
+                this.child(self.render_slash_menu(row_height + 6., cx))
             })
+            .when(
+                self.selection
+                    .as_ref()
+                    .is_some_and(|(block, _)| *block == id)
+                    || self.link_edit.as_ref().is_some_and(|edit| edit.block == id),
+                |this| this.child(self.render_format_bar(row_height + 6., cx)),
+            )
+            .when_some(
+                self.cursor_link
+                    .clone()
+                    .filter(|(block, _, _)| *block == id && self.selection.is_none()),
+                |this, (_, range, url)| {
+                    this.child(self.render_link_chip(id, range, url, row_height + 6., cx))
+                },
+            )
             .into_any_element()
     }
 
@@ -921,6 +1179,217 @@ impl PageEditor {
         )
         .with_priority(1)
     }
+
+    fn render_format_bar(&self, top: f32, cx: &mut Context<Self>) -> impl IntoElement {
+        let (id, range) = self
+            .selection
+            .clone()
+            .or_else(|| {
+                self.link_edit
+                    .as_ref()
+                    .map(|edit| (edit.block, edit.range.clone()))
+            })
+            .expect("só desenhada com seleção");
+        let spans = self
+            .row(id)
+            .map(|row| row.block.spans.clone())
+            .unwrap_or_default();
+        let active = |test: &dyn Fn(&nebula_model::Marks) -> bool| covers(&spans, &range, test);
+
+        let button =
+            |key: &'static str,
+             label: AnyElement,
+             on: bool,
+             run: fn(&mut PageEditor, &mut Window, &mut Context<PageEditor>)| {
+                div()
+                    .id(SharedString::from(format!("format-{key}")))
+                    .test_support()
+                    .h(px(28.))
+                    .min_w(px(28.))
+                    .px_1p5()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .text_color(color(if on { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+                    .when(on, |this| this.bg(accent_gradient_alpha(0.25)))
+                    .hover(|style| style.bg(color(BG_HOVER)).text_color(color(TEXT_PRIMARY)))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            run(this, window, cx);
+                        }),
+                    )
+                    .child(label)
+            };
+        let text = |text: &'static str, weight: FontWeight| {
+            div().font_weight(weight).child(text).into_any_element()
+        };
+
+        let content: AnyElement = match &self.link_edit {
+            Some(edit) => h_flex()
+                .w(px(320.))
+                .px_2()
+                .gap_2()
+                .text_color(color(TEXT_MUTED))
+                .child(Icon::new(IconName::ExternalLink).xsmall())
+                .child(
+                    div().flex_1().child(
+                        Input::new(&edit.input)
+                            .id("link-input")
+                            .appearance(false)
+                            .xsmall()
+                            .text_sm()
+                            .text_color(color(TEXT_PRIMARY)),
+                    ),
+                )
+                .into_any_element(),
+            None => h_flex()
+                .gap_0p5()
+                .child(button(
+                    "bold",
+                    text("B", FontWeight::BOLD),
+                    active(&|m| m.bold),
+                    |this, _, cx| this.toggle_format(Mark::Bold, cx),
+                ))
+                .child(button(
+                    "italic",
+                    div().italic().child("I").into_any_element(),
+                    active(&|m| m.italic),
+                    |this, _, cx| this.toggle_format(Mark::Italic, cx),
+                ))
+                .child(button(
+                    "strike",
+                    div().line_through().child("S").into_any_element(),
+                    active(&|m| m.strike),
+                    |this, _, cx| this.toggle_format(Mark::Strike, cx),
+                ))
+                .child(button(
+                    "code",
+                    div()
+                        .font_family(MONO_FONT)
+                        .text_xs()
+                        .child("</>")
+                        .into_any_element(),
+                    active(&|m| m.code),
+                    |this, _, cx| this.toggle_format(Mark::Code, cx),
+                ))
+                .child(div().w(px(1.)).h(px(18.)).mx_1().bg(color(BORDER)))
+                .child(button(
+                    "link",
+                    h_flex()
+                        .gap_1()
+                        .child(Icon::new(IconName::ExternalLink).xsmall())
+                        .child("Link")
+                        .into_any_element(),
+                    active(&|m| m.link.is_some()),
+                    |this, window, cx| this.edit_link(window, cx),
+                ))
+                .into_any_element(),
+        };
+
+        gpui_kit::deferred(
+            h_flex()
+                .id("format-bar")
+                .test_support()
+                .absolute()
+                .top(px(top))
+                .left(px(0.))
+                .h(px(36.))
+                .px_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(color(BORDER))
+                .bg(color(BG_ELEVATED))
+                .shadow_lg()
+                .occlude()
+                .font_family(nebula_theme::UI_FONT)
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.finish_link(None, window, cx);
+                }))
+                .child(content),
+        )
+        .with_priority(1)
+    }
+
+    fn render_link_chip(
+        &self,
+        id: BlockId,
+        range: std::ops::Range<usize>,
+        url: String,
+        top: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let open = url.clone();
+        gpui_kit::deferred(
+            h_flex()
+                .id("link-chip")
+                .test_support()
+                .absolute()
+                .top(px(top))
+                .left(px(0.))
+                .h(px(32.))
+                .max_w(px(420.))
+                .pl_2p5()
+                .pr_1()
+                .gap_2()
+                .rounded_lg()
+                .border_1()
+                .border_color(color(BORDER))
+                .bg(color(BG_ELEVATED))
+                .shadow_lg()
+                .occlude()
+                .text_xs()
+                .font_family(nebula_theme::UI_FONT)
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(color(ACCENT_BLUE_SOFT))
+                        .child(url),
+                )
+                .child(
+                    div()
+                        .id("link-open")
+                        .test_support()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(color(TEXT_PRIMARY))
+                        .hover(|style| style.bg(color(BG_HOVER)))
+                        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                            cx.open_url(&open);
+                        })
+                        .child("Abrir"),
+                )
+                .child(
+                    div()
+                        .id("link-remove")
+                        .test_support()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(color(TEXT_MUTED))
+                        .hover(|style| style.bg(color(BG_HOVER)))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.remove_link(id, range.clone(), cx);
+                            }),
+                        )
+                        .child("Remover"),
+                ),
+        )
+        .with_priority(1)
+    }
 }
 
 impl Render for PageEditor {
@@ -952,8 +1421,21 @@ impl Render for PageEditor {
         v_flex()
             .id("page-editor")
             .test_support()
-            .key_context("PageEditor")
+            .key_context(crate::EDITOR_CONTEXT)
             .w_full()
+            .on_action(
+                cx.listener(|this, _: &ToggleBold, _, cx| this.toggle_format(Mark::Bold, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleItalic, _, cx| this.toggle_format(Mark::Italic, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleCode, _, cx| this.toggle_format(Mark::Code, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &ToggleStrike, _, cx| this.toggle_format(Mark::Strike, cx)),
+            )
+            .on_action(cx.listener(|this, _: &EditLink, window, cx| this.edit_link(window, cx)))
             .capture_action(
                 cx.listener(|this, _: &Undo, window, cx| this.undo_or_redo(false, window, cx)),
             )
@@ -1369,5 +1851,180 @@ mod tests {
             blocks(cx, &editor),
             [(BlockKind::Todo, 0, "comprar café".into())]
         );
+    }
+
+    fn bind_format_keys(cx: &mut TestAppContext) {
+        use gpui_kit::KeyBinding;
+        let context = Some(crate::EDITOR_CONTEXT);
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("cmd-b", ToggleBold, context),
+                KeyBinding::new("cmd-i", ToggleItalic, context),
+                KeyBinding::new("cmd-e", ToggleCode, context),
+                KeyBinding::new("cmd-k", EditLink, context),
+            ])
+        });
+    }
+
+    fn spans(
+        cx: &mut TestAppContext,
+        editor: &Entity<PageEditor>,
+        index: usize,
+    ) -> Vec<nebula_model::Span> {
+        editor.read_with(cx, |editor, _| editor.doc().blocks()[index].spans.clone())
+    }
+
+    #[gpui_kit::test]
+    async fn shortcuts_format_the_selection_and_draw_it(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        bind_format_keys(cx);
+        type_keys(
+            cx,
+            window,
+            &[
+                "um texto",
+                "[shift-left]",
+                "[shift-left]",
+                "[shift-left]",
+                "[shift-left]",
+                "[shift-left]",
+                "[cmd-b]",
+                "[cmd-i]",
+            ],
+        );
+        let spans = spans(cx, &editor, 0);
+        assert_eq!(spans.len(), 1);
+        assert_eq!(spans[0].range, 3..8);
+        assert!(spans[0].marks.bold && spans[0].marks.italic);
+        let drawn = editor.read_with(cx, |editor, cx| {
+            editor.rows[0].input.read(cx).decorations().len()
+        });
+        assert_eq!(drawn, 1, "o campo desenha a marca");
+
+        // De novo desliga; ⌘Z desfaz.
+        type_keys(cx, window, &["[cmd-b]"]);
+        assert!(!spans_of(cx, &editor)[0].marks.bold);
+        type_keys(cx, window, &["[cmd-z]"]);
+        assert!(spans_of(cx, &editor)[0].marks.bold);
+    }
+
+    fn spans_of(cx: &mut TestAppContext, editor: &Entity<PageEditor>) -> Vec<nebula_model::Span> {
+        spans(cx, editor, 0)
+    }
+
+    #[gpui_kit::test]
+    async fn inline_markdown_formats_and_stops_at_the_edge(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(
+            cx,
+            window,
+            &["rode **", "cargo", "**", " e `", "ls", "`", " fim"],
+        );
+        assert_eq!(blocks(cx, &editor), [p("rode cargo e ls fim")]);
+        let spans = spans_of(cx, &editor);
+        assert_eq!(spans.len(), 2, "{spans:?}");
+        assert_eq!((spans[0].range.clone(), spans[0].marks.bold), (5..10, true));
+        assert_eq!(
+            (spans[1].range.clone(), spans[1].marks.code),
+            (13..15, true)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn format_bar_appears_on_selection(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["olá mundo"]);
+        let bar = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("format-bar").is_some()
+            })
+            .unwrap()
+        };
+        assert!(!bar(cx));
+        type_keys(
+            cx,
+            window,
+            &[
+                "[shift-left]",
+                "[shift-left]",
+                "[shift-left]",
+                "[shift-left]",
+                "[shift-left]",
+            ],
+        );
+        assert!(bar(cx), "selecionar mostra a barra");
+        cx.update_window(window.into(), |_, window, cx| {
+            let bar = window.find("format-bar").bounds();
+            let block = window.find(("block", 0usize)).bounds();
+            assert!(
+                bar.top() >= block.top() + px(20.),
+                "abaixo da linha: {bar:?} {block:?}"
+            );
+            window.click("format-strike", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let spans = spans_of(cx, &editor);
+        assert_eq!(
+            (spans[0].range.clone(), spans[0].marks.strike),
+            (5..10, true)
+        );
+        type_keys(cx, window, &["[right]"]);
+        assert!(!bar(cx), "sem seleção some");
+    }
+
+    #[gpui_kit::test]
+    async fn links_are_added_shown_and_removed(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        bind_format_keys(cx);
+        type_keys(
+            cx,
+            window,
+            &[
+                "veja a doc",
+                "[shift-left]",
+                "[shift-left]",
+                "[shift-left]",
+                "[cmd-k]",
+            ],
+        );
+        assert!(editor.read_with(cx, |editor, _| editor.link_edit.is_some()));
+        type_keys(cx, window, &["https://loro.dev", "[enter]"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [p("veja a doc")],
+            "Enter no link não quebra o bloco"
+        );
+        let spans = spans_of(cx, &editor);
+        assert_eq!(spans[0].range, 7..10);
+        assert_eq!(spans[0].marks.link.as_deref(), Some("https://loro.dev"));
+
+        // Cursor dentro do link mostra o link; "Remover" tira.
+        type_keys(cx, window, &["[left]"]);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("link-remove", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(spans_of(cx, &editor).is_empty());
+    }
+
+    #[gpui_kit::test]
+    async fn cmd_k_without_selection_asks_for_the_palette(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        bind_format_keys(cx);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        cx.update(|cx| {
+            cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
+                seen.borrow_mut().push(*event)
+            })
+            .detach()
+        });
+        type_keys(cx, window, &["texto", "[cmd-k]"]);
+        assert!(events.borrow().contains(&EditorEvent::OpenCommandPalette));
+        assert!(editor.read_with(cx, |editor, _| editor.link_edit.is_none()));
     }
 }
