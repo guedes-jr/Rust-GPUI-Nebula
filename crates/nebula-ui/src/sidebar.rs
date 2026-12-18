@@ -1,6 +1,6 @@
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, IntoElement, ParentElement, Render, SharedString, Styled,
-    TestSupportExt as _, Window,
+    AnyElement, App, ClickEvent, Context, FontWeight, IntoElement, ParentElement, Render,
+    SharedString, Styled, TestSupportExt as _, Window,
     component::{
         Icon, IconName, Sizable, h_flex,
         menu::{ContextMenuExt, PopupMenuItem},
@@ -133,7 +133,7 @@ impl Workspace {
                             LucideIcon::Trash,
                             "Lixeira",
                             (trash_count > 0).then(|| trash_count.to_string().into()),
-                            self.route == Some(Route::Trash),
+                            self.route() == Some(Route::Trash),
                         )
                         .drag_over::<DraggedPage>(|style, _, _, _| {
                             style.bg(color(DANGER).opacity(0.14))
@@ -306,7 +306,13 @@ impl Workspace {
                         .hover(|style| style.bg(color(BG_HOVER)).text_color(color(TEXT_PRIMARY)))
                 }
             })
-            .on_click(cx.listener(move |this, _, window, cx| this.open_page(id, window, cx)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if event.modifiers().secondary(cx) {
+                    this.open_in_new_tab(Route::Page(id), window, cx);
+                } else {
+                    this.open_page(id, window, cx);
+                }
+            }))
             .on_drag(
                 DraggedPage {
                     id,
@@ -352,7 +358,11 @@ impl Workspace {
                             .ok();
                     })
                 };
-                menu.item(
+                menu.item(action("Abrir em nova aba", |ws, id, window, cx| {
+                    ws.open_in_new_tab(Route::Page(id), window, cx)
+                }))
+                .separator()
+                .item(
                     action("Nova subpágina", |ws, id, window, cx| {
                         ws.new_page(Some(id), window, cx)
                     })

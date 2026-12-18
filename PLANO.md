@@ -96,7 +96,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 
 ### Fase 1 — Shell do app (≈1–2 semanas)
 - [x] Sidebar com árvore de páginas (criar, renomear, mover por drag, excluir → lixeira).
-- [ ] Abas de páginas e navegação voltar/avançar. *(voltar/avançar feito; faltam as abas)*
+- [x] Abas de páginas e navegação voltar/avançar (histórico por aba, sessão restaurada ao abrir).
 - [ ] Command palette (`⌘K` / `Ctrl+K`): ir para página, criar página, executar comandos.
 - [x] Persistência básica: workspace em SQLite, autosave com debounce.
 
@@ -176,8 +176,7 @@ Nada de copiar código ou assets proprietários.
 
 Fase 0 concluída; Fase 1 quase concluída. Faltam:
 
-1. Abas de páginas.
-2. Command palette (`⌘K` / `Ctrl+K`).
-3. Primeiro commit e repositório remoto, para a CI rodar.
+1. Command palette (`⌘K` / `Ctrl+K`).
+2. Repositório remoto, para a CI rodar.
 
 Depois disso, a Fase 2 (editor de blocos sobre Loro).

@@ -27,6 +27,11 @@ const MIGRATIONS: &[&str] = &[
         updated_at INTEGER NOT NULL
     ) WITHOUT ROWID;
     CREATE INDEX pages_by_parent ON pages(parent, position);",
+    // 2: configurações e estado da sessão (abas abertas etc.).
+    "CREATE TABLE settings (
+        key   TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+    ) WITHOUT ROWID;",
 ];
 
 /// Onde fica o workspace padrão: `$NEBULA_WORKSPACE`, ou a pasta de dados do
@@ -185,6 +190,27 @@ impl Store {
         Ok(())
     }
 
+    /// Valor guardado em `key`, se houver.
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT value FROM settings WHERE key = ?1", [key], |row| {
+                row.get(0)
+            })
+            .optional()?)
+    }
+
+    /// Guarda `value` em `key`, substituindo o anterior.
+    pub fn set_setting(&mut self, key: &str, value: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)
+             ON CONFLICT (key) DO UPDATE SET value = excluded.value
+             WHERE value IS NOT excluded.value",
+            [key, value],
+        )?;
+        Ok(())
+    }
+
     /// Lê uma página pelo id.
     pub fn page_title(&self, id: PageId) -> Result<Option<String>> {
         Ok(self
@@ -253,6 +279,29 @@ mod tests {
         assert_eq!(store.load_tree().unwrap(), tree);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn settings_are_upserted() {
+        let mut store = Store::open_in_memory().unwrap();
+        assert_eq!(store.setting("tabs").unwrap(), None);
+        store.set_setting("tabs", "0\ntrash").unwrap();
+        store.set_setting("tabs", "1\ntrash\ntrash").unwrap();
+        assert_eq!(
+            store.setting("tabs").unwrap().as_deref(),
+            Some("1\ntrash\ntrash")
+        );
+    }
+
+    #[test]
+    fn upgrades_a_version_1_workspace() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.pragma_update(None, "user_version", 1).unwrap();
+        let mut store = Store::init(conn).unwrap();
+        assert!(!store.is_new());
+        assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
+        store.set_setting("k", "v").unwrap();
     }
 
     #[test]

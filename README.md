@@ -53,4 +53,9 @@ O workspace fica em `~/Library/Application Support/Nebula/` (macOS) ou
 |---|---|---|
 | Nova página | ⌘N | Ctrl+N |
 | Mostrar/ocultar sidebar | ⌘\ | Ctrl+\ |
+| Voltar / avançar | ⌘[ / ⌘] | Alt+← / Alt+→ |
+| Nova aba / fechar aba | ⌘T / ⌘W | Ctrl+T / Ctrl+W |
+| Próxima / anterior aba | ⌃Tab, ⌘⇧] / ⌃⇧Tab, ⌘⇧[ | Ctrl+Tab, Ctrl+PgDn / Ctrl+Shift+Tab, Ctrl+PgUp |
+| Ir para a aba 1…9 (9 = última) | ⌘1…⌘9 | Alt+1…Alt+9 |
+| Abrir página em nova aba | ⌘+clique | Ctrl+clique |
 | Sair | ⌘Q | Ctrl+Q |

@@ -6,7 +6,8 @@ use gpui_kit::{
 };
 use nebula_storage::Store;
 use nebula_ui::{
-    GoBack, GoForward, NewPage, OpenTrash, ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
+    ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenTrash, PreviousTab,
+    ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
 };
 
 actions!(nebula, [Quit]);
@@ -35,7 +36,19 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(keys::NEW_PAGE, NewPage, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::GO_BACK, GoBack, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::GO_FORWARD, GoForward, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(keys::NEW_TAB, NewTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(keys::CLOSE_TAB, CloseTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(keys::NEXT_TAB, NextTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(keys::PREVIOUS_TAB, PreviousTab, Some(WORKSPACE_CONTEXT)),
     ]);
+    // ⌘1…⌘9 (Alt+1…9 no Linux): ⌘9 vai para a última aba.
+    cx.bind_keys(
+        keys::TAB_NUMBERS.iter().enumerate().map(|(index, keys)| {
+            KeyBinding::new(keys, ActivateTab(index), Some(WORKSPACE_CONTEXT))
+        }),
+    );
 }
 
 /// Atalhos com o modificador principal da plataforma: ⌘ no macOS, Ctrl no Linux.
@@ -46,6 +59,13 @@ mod keys {
     pub const NEW_PAGE: &str = "cmd-n";
     pub const GO_BACK: &str = "cmd-[";
     pub const GO_FORWARD: &str = "cmd-]";
+    pub const NEW_TAB: &str = "cmd-t";
+    pub const CLOSE_TAB: &str = "cmd-w";
+    pub const NEXT_TAB: &str = "cmd-shift-]";
+    pub const PREVIOUS_TAB: &str = "cmd-shift-[";
+    pub const TAB_NUMBERS: [&str; 9] = [
+        "cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9",
+    ];
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -55,6 +75,13 @@ mod keys {
     pub const NEW_PAGE: &str = "ctrl-n";
     pub const GO_BACK: &str = "alt-left";
     pub const GO_FORWARD: &str = "alt-right";
+    pub const NEW_TAB: &str = "ctrl-t";
+    pub const CLOSE_TAB: &str = "ctrl-w";
+    pub const NEXT_TAB: &str = "ctrl-pagedown";
+    pub const PREVIOUS_TAB: &str = "ctrl-pageup";
+    pub const TAB_NUMBERS: [&str; 9] = [
+        "alt-1", "alt-2", "alt-3", "alt-4", "alt-5", "alt-6", "alt-7", "alt-8", "alt-9",
+    ];
 }
 
 fn set_menus(cx: &mut App) {
@@ -64,7 +91,12 @@ fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Sair do Nebula", Quit),
         ]),
-        Menu::new("Arquivo").items([MenuItem::action("Nova página", NewPage)]),
+        Menu::new("Arquivo").items([
+            MenuItem::action("Nova página", NewPage),
+            MenuItem::action("Nova aba", NewTab),
+            MenuItem::separator(),
+            MenuItem::action("Fechar aba", CloseTab),
+        ]),
         Menu::new("Visualizar").items([
             MenuItem::action("Mostrar/ocultar sidebar", ToggleSidebar),
             MenuItem::separator(),
@@ -72,6 +104,10 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Avançar", GoForward),
             MenuItem::separator(),
             MenuItem::action("Lixeira", OpenTrash),
+        ]),
+        Menu::new("Janela").items([
+            MenuItem::action("Próxima aba", NextTab),
+            MenuItem::action("Aba anterior", PreviousTab),
         ]),
     ]);
 }

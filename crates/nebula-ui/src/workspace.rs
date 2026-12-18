@@ -1,8 +1,8 @@
 use std::{collections::HashSet, time::Duration};
 
 use gpui_kit::{
-    Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render, SharedString,
-    Styled, Subscription, Task, Window, actions,
+    Action, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
+    SharedString, Styled, Subscription, Task, Window, actions,
     component::{
         Disableable, Icon, IconName, Sizable, TitleBar,
         button::{Button, ButtonVariants},
@@ -17,31 +17,41 @@ use nebula_model::{PageId, PageTree, Placement};
 use nebula_storage::Store;
 use nebula_theme::{color, palette::*};
 
-use crate::WORKSPACE_CONTEXT;
+pub(crate) use crate::tabs::Route;
+use crate::{WORKSPACE_CONTEXT, tabs::Tabs};
 
 actions!(
     workspace,
-    [ToggleSidebar, NewPage, GoBack, GoForward, OpenTrash]
+    [
+        ToggleSidebar,
+        NewPage,
+        GoBack,
+        GoForward,
+        OpenTrash,
+        NewTab,
+        CloseTab,
+        NextTab,
+        PreviousTab
+    ]
 );
+
+/// Ativa a aba nesta posição (0 = primeira). `⌘1`…`⌘9`.
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = workspace, no_json)]
+pub struct ActivateTab(pub usize);
 
 /// Espera depois da última mudança antes de gravar.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(400);
 
-/// O que a área de conteúdo mostra.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Route {
-    Page(PageId),
-    Trash,
-}
+/// Chave, em `settings`, das abas abertas.
+const TABS_SETTING: &str = "session.tabs";
 
 /// A view raiz da janela.
 pub struct Workspace {
     focus_handle: FocusHandle,
     pub(crate) tree: PageTree,
     store: Store,
-    pub(crate) route: Option<Route>,
-    back: Vec<Route>,
-    forward: Vec<Route>,
+    pub(crate) tabs: Tabs,
     pub(crate) expanded: HashSet<PageId>,
     sidebar_open: bool,
     pub(crate) title_input: Entity<InputState>,
@@ -51,8 +61,8 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    /// Abre o workspace guardado em `store`. Num arquivo novo, cria as páginas
-    /// iniciais.
+    /// Abre o workspace guardado em `store`, com as abas da última sessão. Num
+    /// arquivo novo, cria as páginas iniciais.
     pub fn new(mut store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
@@ -73,6 +83,14 @@ impl Workspace {
             }
         };
 
+        let first = tree.roots().next().map(|page| Route::Page(page.id));
+        let tabs = store
+            .setting(TABS_SETTING)
+            .ok()
+            .flatten()
+            .and_then(|session| Tabs::decode(&session, &tree))
+            .unwrap_or_else(|| Tabs::new(first));
+
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Sem título"));
         let subscriptions = vec![
             cx.subscribe_in(&title_input, window, Self::on_title_event),
@@ -86,9 +104,7 @@ impl Workspace {
             focus_handle,
             tree,
             store,
-            route: None,
-            back: Vec::new(),
-            forward: Vec::new(),
+            tabs,
             expanded: HashSet::new(),
             sidebar_open: true,
             title_input,
@@ -96,50 +112,55 @@ impl Workspace {
             save_error,
             _subscriptions: subscriptions,
         };
-        let first = this.first_page();
-        this.set_route(first.map(Route::Page), window, cx);
+        this.show_active(window, cx);
         this
     }
 
+    pub(crate) fn route(&self) -> Option<Route> {
+        self.tabs.route()
+    }
+
     pub(crate) fn active_page(&self) -> Option<PageId> {
-        match self.route {
+        match self.route() {
             Some(Route::Page(id)) => Some(id),
             _ => None,
         }
     }
 
-    fn first_page(&self) -> Option<PageId> {
-        self.tree.roots().next().map(|page| page.id)
-    }
-
-    fn route_is_valid(&self, route: Route) -> bool {
-        match route {
-            Route::Trash => true,
-            Route::Page(id) => self.tree.get(id).is_some() && !self.tree.is_hidden(id),
-        }
+    fn first_page(&self) -> Option<Route> {
+        self.tree.roots().next().map(|page| Route::Page(page.id))
     }
 
     // Navegação
 
-    /// Mostra `route`, guardando a atual no histórico.
+    /// Mostra `route` na aba ativa, guardando a atual no histórico.
     pub(crate) fn navigate(&mut self, route: Route, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route == Some(route) || !self.route_is_valid(route) {
-            return;
+        if route.is_valid(&self.tree) && self.tabs.navigate(route) {
+            self.show_active(window, cx);
         }
-        if let Some(current) = self.route {
-            self.back.push(current);
-        }
-        self.forward.clear();
-        self.set_route(Some(route), window, cx);
     }
 
     pub(crate) fn open_page(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         self.navigate(Route::Page(id), window, cx);
     }
 
-    fn set_route(&mut self, route: Option<Route>, window: &mut Window, cx: &mut Context<Self>) {
-        self.route = route;
-        if let Some(Route::Page(id)) = route {
+    /// Abre `route` numa aba nova, logo depois da atual.
+    pub(crate) fn open_in_new_tab(
+        &mut self,
+        route: Route,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if route.is_valid(&self.tree) {
+            self.tabs.open(Some(route));
+            self.show_active(window, cx);
+        }
+    }
+
+    /// Sincroniza a interface com a rota da aba ativa: o campo de título, a
+    /// árvore aberta até a página, e agenda a gravação da sessão.
+    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(Route::Page(id)) = self.route() {
             // Garante que a página fique visível na árvore.
             let ancestors: Vec<PageId> = self
                 .tree
@@ -157,30 +178,18 @@ impl Workspace {
             self.title_input
                 .update(cx, |input, cx| input.set_value(title, window, cx));
         }
-        cx.notify();
+        self.changed(cx);
     }
 
     fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(route) = self.back.pop() {
-            if self.route_is_valid(route) {
-                if let Some(current) = self.route {
-                    self.forward.push(current);
-                }
-                self.set_route(Some(route), window, cx);
-                return;
-            }
+        if self.tabs.go_back(&self.tree) {
+            self.show_active(window, cx);
         }
     }
 
     fn go_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
-        while let Some(route) = self.forward.pop() {
-            if self.route_is_valid(route) {
-                if let Some(current) = self.route {
-                    self.back.push(current);
-                }
-                self.set_route(Some(route), window, cx);
-                return;
-            }
+        if self.tabs.go_forward(&self.tree) {
+            self.show_active(window, cx);
         }
     }
 
@@ -188,17 +197,73 @@ impl Workspace {
         self.navigate(Route::Trash, window, cx);
     }
 
-    /// Sai de uma página que deixou de existir ou foi para a lixeira.
-    fn leave_invalid_route(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.route.is_some_and(|route| !self.route_is_valid(route)) {
-            let fallback = self
-                .back
-                .iter()
-                .rev()
-                .copied()
-                .find(|route| self.route_is_valid(*route))
-                .or_else(|| self.first_page().map(Route::Page));
-            self.set_route(fallback, window, cx);
+    /// Depois de uma mudança na árvore, tira as abas de páginas que sumiram.
+    fn repair_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let fallback = self.first_page();
+        if self.tabs.repair(&self.tree, fallback) {
+            self.show_active(window, cx);
+        }
+    }
+
+    // Abas
+
+    pub(crate) fn new_tab(&mut self, _: &NewTab, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.open(self.first_page());
+        self.show_active(window, cx);
+    }
+
+    fn close_active_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.tabs.active_index();
+        self.close_tab(index, window, cx);
+    }
+
+    pub(crate) fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.close(index) {
+            self.show_active(window, cx);
+        }
+    }
+
+    pub(crate) fn activate_tab(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.tabs.activate(index) {
+            self.show_active(window, cx);
+        }
+    }
+
+    fn activate_tab_action(
+        &mut self,
+        action: &ActivateTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // ⌘9 vai sempre para a última, como nos navegadores.
+        let index = if action.0 >= 8 {
+            self.tabs.len() - 1
+        } else {
+            action.0
+        };
+        self.activate_tab(index, window, cx);
+    }
+
+    fn next_tab(&mut self, _: &NextTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.activate_relative(1) {
+            self.show_active(window, cx);
+        }
+    }
+
+    fn previous_tab(&mut self, _: &PreviousTab, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.activate_relative(-1) {
+            self.show_active(window, cx);
+        }
+    }
+
+    pub(crate) fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if self.tabs.move_tab(from, to) {
+            self.changed(cx);
         }
     }
 
@@ -297,7 +362,7 @@ impl Workspace {
     pub(crate) fn trash_page(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if self.tree.trash(id).is_ok() {
             self.changed(cx);
-            self.leave_invalid_route(window, cx);
+            self.repair_tabs(window, cx);
         }
     }
 
@@ -307,25 +372,20 @@ impl Workspace {
         }
     }
 
-    pub(crate) fn delete_page(&mut self, id: PageId, cx: &mut Context<Self>) {
+    pub(crate) fn delete_page(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
         if let Ok(removed) = self.tree.delete(id) {
             for id in &removed {
                 self.expanded.remove(id);
             }
-            let keep = |route: &Route| match route {
-                Route::Page(id) => !removed.contains(id),
-                Route::Trash => true,
-            };
-            self.back.retain(keep);
-            self.forward.retain(keep);
             self.changed(cx);
+            self.repair_tabs(window, cx);
         }
     }
 
-    pub(crate) fn empty_trash(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let trashed: Vec<PageId> = self.tree.trashed().iter().map(|page| page.id).collect();
         for id in trashed {
-            self.delete_page(id, cx);
+            self.delete_page(id, window, cx);
         }
     }
 
@@ -345,9 +405,11 @@ impl Workspace {
         if self.save_task.take().is_none() {
             return;
         }
+        let session = self.tabs.encode();
         let error = self
             .store
             .save_tree(&self.tree)
+            .and_then(|()| self.store.set_setting(TABS_SETTING, &session))
             .err()
             .map(|error| SharedString::from(format!("Não foi possível salvar: {error:#}")));
         if error.is_some() || self.save_error.is_some() {
@@ -359,7 +421,7 @@ impl Workspace {
     // Render
 
     fn render_title_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let path = match self.route {
+        let path = match self.route() {
             Some(Route::Page(id)) => self.tree.path(id),
             _ => Vec::new(),
         };
@@ -369,7 +431,7 @@ impl Workspace {
             .gap_1()
             .min_w_0()
             .text_sm()
-            .when(self.route == Some(Route::Trash), |this| {
+            .when(self.route() == Some(Route::Trash), |this| {
                 this.child(
                     div()
                         .px_1p5()
@@ -441,7 +503,7 @@ impl Workspace {
                         "go-back",
                         IconName::ArrowLeft,
                         "Voltar",
-                        !self.back.is_empty(),
+                        !self.tabs.active().back.is_empty(),
                     )
                     .on_click(cx.listener(|this, _, window, cx| this.go_back(&GoBack, window, cx))),
                 )
@@ -450,7 +512,7 @@ impl Workspace {
                         "go-forward",
                         IconName::ArrowRight,
                         "Avançar",
-                        !self.forward.is_empty(),
+                        !self.tabs.active().forward.is_empty(),
                     )
                     .on_click(
                         cx.listener(|this, _, window, cx| this.go_forward(&GoForward, window, cx)),
@@ -493,6 +555,11 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
             .on_action(cx.listener(Self::open_trash))
+            .on_action(cx.listener(Self::new_tab))
+            .on_action(cx.listener(Self::close_active_tab))
+            .on_action(cx.listener(Self::next_tab))
+            .on_action(cx.listener(Self::previous_tab))
+            .on_action(cx.listener(Self::activate_tab_action))
             .child(self.render_title_bar(cx))
             .child(
                 h_flex()
@@ -501,13 +568,20 @@ impl Render for Workspace {
                     .when(self.sidebar_open, |this| {
                         this.child(self.render_sidebar(cx))
                     })
-                    .child(match self.route {
-                        Some(Route::Trash) => self.render_trash(cx).into_any_element(),
-                        Some(Route::Page(id)) => {
-                            self.render_page(id, window, cx).into_any_element()
-                        }
-                        None => self.render_no_pages(cx).into_any_element(),
-                    }),
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(self.render_tab_bar(cx))
+                            .child(match self.route() {
+                                Some(Route::Trash) => self.render_trash(cx).into_any_element(),
+                                Some(Route::Page(id)) => {
+                                    self.render_page(id, window, cx).into_any_element()
+                                }
+                                None => self.render_no_pages(cx).into_any_element(),
+                            }),
+                    ),
             )
     }
 }
@@ -515,11 +589,17 @@ impl Render for Workspace {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{TestAppContext, WindowHandle, base::Root, px, size, test::TestWindowExt as _};
+    use gpui_kit::{
+        KeyBinding, Modifiers, TestAppContext, WindowHandle, base::Root, px, size,
+        test::TestWindowExt as _,
+    };
 
     fn open(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Workspace>) {
+        open_with(cx, Store::open_in_memory().unwrap())
+    }
+
+    fn open_with(cx: &mut TestAppContext, store: Store) -> (WindowHandle<Root>, Entity<Workspace>) {
         cx.update(gpui_kit::init);
-        let store = Store::open_in_memory().unwrap();
         let mut workspace = None;
         let window = cx.open_window(size(px(1100.), px(760.)), |window, cx| {
             let view = cx.new(|cx| Workspace::new(store, window, cx));
@@ -552,7 +632,7 @@ mod tests {
     #[gpui_kit::test]
     async fn starts_with_the_starter_pages_saved(cx: &mut TestAppContext) {
         let (_, workspace) = open(cx);
-        let (tree, route) = workspace.read_with(cx, |this, _| (this.tree.clone(), this.route));
+        let (tree, route) = workspace.read_with(cx, |this, _| (this.tree.clone(), this.route()));
         assert_eq!(tree.roots().count(), 5);
         assert_eq!(route, tree.roots().next().map(|page| Route::Page(page.id)));
         assert_eq!(saved(cx, &workspace), tree);
@@ -589,7 +669,7 @@ mod tests {
         update(cx, window, &workspace, |this, window, cx| {
             this.open_page(guide, window, cx);
             this.trash_page(guide, window, cx);
-            assert_eq!(this.route, Some(Route::Page(home)));
+            assert_eq!(this.route(), Some(Route::Page(home)));
             this.navigate(Route::Trash, window, cx);
         });
         update(cx, window, &workspace, |this, _, cx| {
@@ -607,7 +687,7 @@ mod tests {
         update(cx, window, &workspace, |this, window, cx| {
             this.trash_page(guide, window, cx);
             this.navigate(Route::Trash, window, cx);
-            this.empty_trash(cx);
+            this.empty_trash(window, cx);
         });
         let stored = saved(cx, &workspace);
         assert!(stored.get(guide).is_none());
@@ -624,14 +704,14 @@ mod tests {
             this.open_page(roots[1], window, cx);
             this.open_page(roots[2], window, cx);
             this.go_back(&GoBack, window, cx);
-            assert_eq!(this.route, Some(Route::Page(roots[1])));
+            assert_eq!(this.route(), Some(Route::Page(roots[1])));
             this.go_back(&GoBack, window, cx);
-            assert_eq!(this.route, Some(Route::Page(roots[0])));
+            assert_eq!(this.route(), Some(Route::Page(roots[0])));
             this.go_forward(&GoForward, window, cx);
-            assert_eq!(this.route, Some(Route::Page(roots[1])));
+            assert_eq!(this.route(), Some(Route::Page(roots[1])));
             // Abrir outra página descarta o "avançar".
             this.open_page(roots[3], window, cx);
-            assert!(this.forward.is_empty());
+            assert!(this.tabs.active().forward.is_empty());
         });
     }
 
@@ -644,7 +724,7 @@ mod tests {
             window.click(SharedString::from(format!("tree-{api}")), cx);
         })
         .unwrap();
-        let route = workspace.read_with(cx, |this, _| this.route);
+        let route = workspace.read_with(cx, |this, _| this.route());
         assert_eq!(route, Some(Route::Page(api)));
     }
 
@@ -687,5 +767,170 @@ mod tests {
             assert_eq!(this.tree.get(snippets).unwrap().parent, Some(guide));
             assert!(this.expanded.contains(&guide));
         });
+    }
+
+    fn routes(
+        cx: &mut TestAppContext,
+        workspace: &Entity<Workspace>,
+    ) -> (Vec<Option<Route>>, usize) {
+        workspace.read_with(cx, |this, _| {
+            (
+                this.tabs.iter().map(|tab| tab.route).collect(),
+                this.tabs.active_index(),
+            )
+        })
+    }
+
+    fn root_routes(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> Vec<Route> {
+        workspace.read_with(cx, |this, _| {
+            this.tree.roots().map(|page| Route::Page(page.id)).collect()
+        })
+    }
+
+    #[gpui_kit::test]
+    async fn secondary_click_opens_a_page_in_a_new_tab(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let p = root_routes(cx, &workspace);
+        let Route::Page(api) = p[2] else {
+            unreachable!()
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click_with_modifiers(
+                SharedString::from(format!("tree-{api}")),
+                Modifiers::secondary_key(cx),
+                cx,
+            );
+        })
+        .unwrap();
+        assert_eq!(routes(cx, &workspace), (vec![Some(p[0]), Some(p[2])], 1));
+    }
+
+    #[gpui_kit::test]
+    async fn tab_bar_switches_closes_and_reorders(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let p = root_routes(cx, &workspace);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_in_new_tab(p[1], window, cx);
+            this.open_in_new_tab(p[2], window, cx);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(("tab", 0usize), cx);
+        })
+        .unwrap();
+        assert_eq!(routes(cx, &workspace).1, 0);
+        assert_eq!(workspace.read_with(cx, |this, _| this.route()), Some(p[0]));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.drag_to(("tab", 0usize), ("tab", 2usize), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            routes(cx, &workspace),
+            (vec![Some(p[1]), Some(p[2]), Some(p[0])], 2),
+            "arrastar move a aba e ela continua ativa"
+        );
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("close-tab", 2usize), cx);
+        })
+        .unwrap();
+        assert_eq!(routes(cx, &workspace), (vec![Some(p[1]), Some(p[2])], 1));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click("new-tab", cx);
+        })
+        .unwrap();
+        assert_eq!(
+            routes(cx, &workspace),
+            (vec![Some(p[1]), Some(p[2]), Some(p[0])], 2),
+            "a aba nova abre na primeira página"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn keyboard_shortcuts_drive_the_tabs(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        cx.update(|cx| {
+            cx.bind_keys([
+                KeyBinding::new("cmd-t", NewTab, Some(WORKSPACE_CONTEXT)),
+                KeyBinding::new("cmd-w", CloseTab, Some(WORKSPACE_CONTEXT)),
+                KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE_CONTEXT)),
+                KeyBinding::new("cmd-1", ActivateTab(0), Some(WORKSPACE_CONTEXT)),
+                KeyBinding::new("cmd-9", ActivateTab(8), Some(WORKSPACE_CONTEXT)),
+            ])
+        });
+        let p = root_routes(cx, &workspace);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press("cmd-t", cx);
+            window.press("cmd-t", cx);
+        })
+        .unwrap();
+        assert_eq!(routes(cx, &workspace).0.len(), 3);
+        cx.update_window(window.into(), |_, window, cx| window.press("cmd-1", cx))
+            .unwrap();
+        assert_eq!(routes(cx, &workspace).1, 0);
+        cx.update_window(window.into(), |_, window, cx| window.press("cmd-9", cx))
+            .unwrap();
+        assert_eq!(routes(cx, &workspace).1, 2);
+        cx.update_window(window.into(), |_, window, cx| window.press("ctrl-tab", cx))
+            .unwrap();
+        assert_eq!(routes(cx, &workspace).1, 0, "dá a volta");
+        cx.update_window(window.into(), |_, window, cx| window.press("cmd-w", cx))
+            .unwrap();
+        assert_eq!(routes(cx, &workspace), (vec![Some(p[0]), Some(p[0])], 0));
+    }
+
+    #[gpui_kit::test]
+    async fn trashing_a_page_fixes_every_tab_showing_it(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let p = root_routes(cx, &workspace);
+        let Route::Page(guide) = p[1] else {
+            unreachable!()
+        };
+        update(cx, window, &workspace, |this, window, cx| {
+            this.navigate(p[1], window, cx);
+            this.open_in_new_tab(p[1], window, cx);
+            this.open_in_new_tab(p[3], window, cx);
+            this.trash_page(guide, window, cx);
+        });
+        assert_eq!(
+            routes(cx, &workspace),
+            (vec![Some(p[0]), Some(p[0]), Some(p[3])], 2)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn open_tabs_are_saved_and_restored(cx: &mut TestAppContext) {
+        let tree = PageTree::starter();
+        let p: Vec<Route> = tree.roots().map(|page| Route::Page(page.id)).collect();
+        let mut store = Store::open_in_memory().unwrap();
+        store.save_tree(&tree).unwrap();
+        let mut session = Tabs::new(Some(p[2]));
+        session.open(Some(Route::Trash));
+        session.open(Some(p[4]));
+        session.activate(1);
+        store.set_setting(TABS_SETTING, &session.encode()).unwrap();
+
+        let (window, workspace) = open_with(cx, store);
+        assert_eq!(
+            routes(cx, &workspace),
+            (vec![Some(p[2]), Some(Route::Trash), Some(p[4])], 1)
+        );
+
+        update(cx, window, &workspace, |this, window, cx| {
+            this.close_tab(0, window, cx)
+        });
+        saved(cx, &workspace);
+        let stored = workspace.read_with(cx, |this, _| this.store.setting(TABS_SETTING).unwrap());
+        let restored = Tabs::decode(&stored.unwrap(), &tree).unwrap();
+        assert_eq!(
+            restored.iter().map(|tab| tab.route).collect::<Vec<_>>(),
+            [Some(Route::Trash), Some(p[4])]
+        );
+        assert_eq!(restored.active_index(), 0);
     }
 }

@@ -137,8 +137,8 @@ impl Workspace {
                                             .danger()
                                             .small()
                                             .label("Esvaziar lixeira")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.empty_trash(cx)
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.empty_trash(window, cx)
                                             })),
                                     )
                                 }),
@@ -222,7 +222,9 @@ impl Workspace {
                     .small()
                     .icon(Icon::new(LucideIcon::Trash))
                     .tooltip("Excluir de vez")
-                    .on_click(cx.listener(move |this, _, _, cx| this.delete_page(id, cx))),
+                    .on_click(
+                        cx.listener(move |this, _, window, cx| this.delete_page(id, window, cx)),
+                    ),
             )
             .into_any_element()
     }
