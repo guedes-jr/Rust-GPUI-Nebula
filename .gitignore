@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+.DS_Store
+# Workspaces locais de desenvolvimento
+*.nebula
+*.nebula-wal
+*.nebula-shm

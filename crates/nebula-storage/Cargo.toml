@@ -1,0 +1,16 @@
+[package]
+name = "nebula-storage"
+description = "Persistência do Nebula em SQLite, sem dependência de interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nebula-model.workspace = true
+anyhow.workspace = true
+dirs = "6"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+[lints]
+workspace = true

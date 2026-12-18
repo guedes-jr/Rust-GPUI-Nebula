@@ -1,0 +1,19 @@
+[package]
+name = "nebula-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "nebula"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit.workspace = true
+nebula-theme.workspace = true
+nebula-ui.workspace = true
+nebula-storage.workspace = true
+
+[lints]
+workspace = true

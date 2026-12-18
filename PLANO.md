@@ -1,0 +1,183 @@
+# Nebula — Plano de Implementação
+
+> Codinome provisório. App desktop (macOS + Linux) estilo Notion, 100% Rust, focado em
+> **documentação técnica com código e imagens**. Compartilhamento e cloud ficam para uma fase
+> posterior, mas a arquitetura já nasce preparada para eles.
+
+---
+
+## 1. Decisões de stack
+
+| Camada | Escolha | Por quê |
+|---|---|---|
+| UI | **GPUI** (framework do editor Zed) + **gpui-component** | Renderização na GPU (Metal no macOS, Vulkan/Wayland/X11 no Linux), feita para editores de texto, 100% Rust, sem webview. gpui-component traz input, editor de código com tree-sitter, dock, menus, ícones e temas. |
+| Modelo de documento | **Loro** (CRDT em Rust) | Árvore de blocos + rich text com histórico. Dá undo/redo grátis e deixa **sync, colaboração e cloud** prontos para depois, sem reescrever. |
+| Persistência | **SQLite** (`rusqlite`, modo WAL) | Um arquivo por workspace: páginas (snapshot Loro), metadados e índice de busca. |
+| Busca | **SQLite FTS5** | Busca full-text instantânea em títulos, texto e código. |
+| Imagens/arquivos | Pasta `assets/` endereçada por hash (**blake3**) + crate `image` | Sem duplicatas, thumbnails em cache, fácil de sincronizar depois. |
+| Highlight de código | **tree-sitter** (via gpui-component) | Highlight incremental e preciso, as mesmas gramáticas do Zed. |
+| Markdown | **comrak** (GFM) | Importar/exportar `.md`, colar Markdown e mostrar o conteúdo como blocos. |
+| Async/IO | `smol` (executor do GPUI) + `notify` | Watcher de arquivos e IO sem travar a UI. |
+| Empacotamento | `cargo-bundle` (.app/.dmg) · `cargo-packager` (AppImage/.deb) | Builds nativos para as duas plataformas. |
+
+**Alternativas avaliadas:** Tauri + Leptos (mais fácil para fazer o editor, mas roda em webview,
+então perde o "tudo em Rust nativo"); egui/iced (o editor de texto rico é fraco e o visual fica
+difícil de deixar premium); Slint (bom para formulários, ruim para editor de documentos).
+
+---
+
+## 2. Arquitetura (cargo workspace)
+
+```
+nebula/
+├── Cargo.toml                 # workspace
+├── crates/
+│   ├── nebula-app/            # binário: janela, rotas, atalhos, ciclo de vida
+│   ├── nebula-theme/          # design tokens (cores, gradientes, tipografia, espaçamento)
+│   ├── nebula-ui/             # componentes: sidebar, tabs, command palette, menus
+│   ├── nebula-model/          # schema de blocos sobre Loro (Page, Block, Inline marks)
+│   ├── nebula-editor/         # editor de blocos: render, seleção, cursor, comandos, slash menu
+│   ├── nebula-storage/        # SQLite, migrações, assets content-addressed
+│   ├── nebula-search/         # indexação FTS5, quick-open
+│   ├── nebula-io/             # import/export: Markdown, HTML, PDF, Notion export
+│   └── nebula-sync/           # (fase futura) protocolo de sync / cloud
+└── assets/                    # fontes, ícones, gramáticas
+```
+
+Regra: `model`, `storage`, `search` e `io` **não dependem de GPUI**. Eles ficam testáveis
+isoladamente e podem ser reaproveitados no servidor cloud depois.
+
+### Modelo de blocos
+
+```
+Workspace
+└── Page (id, título, ícone, capa, parent_id → árvore de páginas)
+    └── Block (id, tipo, props, filhos)
+        tipos: paragraph · heading(1-3) · bullet/numbered/todo list · quote · callout
+               divider · toggle · code{lang, filename?, wrap} · image{asset, width, caption}
+               table (simples) · page_link · embed (futuro)
+        inline: bold · italic · code · strike · link · mention(página)
+```
+
+---
+
+## 3. Identidade visual
+
+Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado só como destaque
+(nunca em grandes áreas).
+
+| Token | Valor | Uso |
+|---|---|---|
+| `bg.base` | `#0E0E11` | fundo da janela |
+| `bg.surface` | `#16161B` | sidebar, painéis |
+| `bg.elevated` | `#1E1E25` | menus, popovers, code blocks |
+| `border.subtle` | `#2A2A33` | divisores |
+| `text.primary` | `#E7E7EC` | texto |
+| `text.muted` | `#8E8E9A` | placeholders, metadados |
+| `accent.violet` | `#8B5CF6` | início do gradiente |
+| `accent.indigo` | `#6366F1` | meio |
+| `accent.blue` | `#3B82F6` | fim do gradiente |
+| `gradient.accent` | `linear(135°, violet → blue)` | botão primário, indicador da página ativa, anel de foco, barra de progresso, seleção do slash menu |
+
+- Tipografia: **Inter** (UI/texto) e **JetBrains Mono** (código), embutidas no app.
+- Seleção de texto: violeta translúcido (`#8B5CF6` a 30%).
+- Code blocks: tema de sintaxe próprio, alinhado com a paleta (strings em azul, keywords em violeta).
+- Microanimações curtas (120–180 ms) em hover, abertura de menus e drag de blocos.
+
+---
+
+## 4. Fases
+
+### Fase 0 — Fundação (≈1 semana)
+- [x] Instalar toolchain: `rustup` (stable) e dependências de Linux documentadas no README. (`cargo-bundle` fica para a Fase 7.)
+- [x] Workspace cargo + crates vazios, `clippy`/`rustfmt`, CI (GitHub Actions: macOS + Ubuntu).
+- [x] Janela GPUI abrindo com o tema aplicado: sidebar + área de conteúdo.
+- [x] `nebula-theme` com todos os tokens acima e o gradiente funcionando.
+
+### Fase 1 — Shell do app (≈1–2 semanas)
+- [x] Sidebar com árvore de páginas (criar, renomear, mover por drag, excluir → lixeira).
+- [ ] Abas de páginas e navegação voltar/avançar. *(voltar/avançar feito; faltam as abas)*
+- [ ] Command palette (`⌘K` / `Ctrl+K`): ir para página, criar página, executar comandos.
+- [x] Persistência básica: workspace em SQLite, autosave com debounce.
+
+### Fase 2 — Editor de blocos (núcleo, ≈3–4 semanas)
+- [ ] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider, toggle.
+- [ ] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar.
+- [ ] **Slash menu** (`/`) para inserir qualquer bloco.
+- [ ] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
+- [ ] Formatação inline (`⌘B/I/E`, links) e menu flutuante ao selecionar texto.
+- [ ] Arrastar blocos (handle `⋮⋮`), indentar/desindentar (Tab/Shift+Tab).
+- [ ] Undo/redo via Loro.
+
+### Fase 3 — Code blocks de primeira classe (≈1–2 semanas)
+- [ ] Bloco de código com editor real: highlight tree-sitter, numeração de linhas, indentação automática.
+- [ ] Seletor de linguagem (com detecção automática ao colar) e nome de arquivo opcional.
+- [ ] Botão copiar, quebra de linha on/off, colapsar blocos longos.
+- [ ] Colar código vindo do VS Code/terminal mantendo a indentação.
+- [ ] Linguagens iniciais: Rust, Python, TS/JS, Go, Bash, SQL, JSON, YAML, TOML, HTML/CSS, Dockerfile.
+
+### Fase 4 — Imagens e arquivos (≈1–2 semanas)
+- [ ] Colar imagem da área de transferência (prints de tela) → cria o bloco de imagem na hora.
+- [ ] Drag & drop de arquivos do Finder/Nautilus.
+- [ ] Redimensionar pela borda, alinhar, legenda, visualizar em tela cheia (lightbox).
+- [ ] Assets deduplicados por hash, thumbnails gerados em background.
+- [ ] Anexos genéricos (PDF, zip) como bloco de arquivo.
+
+### Fase 5 — Organização e busca (≈1 semana)
+- [ ] Busca global FTS5 (texto + código), com destaque dos termos.
+- [ ] Links entre páginas (`[[` ou `@`) e backlinks.
+- [ ] Favoritos, páginas recentes, ícone e capa da página.
+- [ ] Templates de documentação (ex.: README, ADR, runbook, guia de API).
+
+### Fase 6 — Import/Export (≈1 semana)
+- [ ] Exportar página/árvore para **Markdown + pasta de imagens**, **HTML estático** e **PDF**.
+- [ ] Importar Markdown (arquivo ou pasta) e o **export do Notion** (Markdown/CSV).
+- [ ] Copiar página como Markdown.
+
+### Fase 7 — Polimento e distribuição (≈1–2 semanas)
+- [ ] Performance: virtualização de blocos em páginas longas, meta de abertura < 300 ms e
+      digitação < 8 ms por frame.
+- [ ] Configurações: fonte, largura da página, atalhos.
+- [ ] Builds `.dmg` (macOS, com assinatura e notarização) e `AppImage`/`.deb` (Linux).
+- [ ] Auto-update (fase opcional).
+
+### Fase 8 — Compartilhamento e cloud (a alinhar depois)
+Já preparado pela escolha do Loro e pelo isolamento em `nebula-sync`:
+- Publicar página como link público (HTML estático gerado pelo `nebula-io`).
+- Servidor Rust (`axum` + Postgres + storage S3) reaproveitando `nebula-model`.
+- Sync entre dispositivos e colaboração em tempo real via updates do Loro.
+- Contas, permissões (leitura/edição) e criptografia ponta a ponta (opcional).
+
+**Estimativa do MVP (fases 0–4):** ~8–11 semanas em ritmo de projeto pessoal dedicado.
+
+---
+
+## 5. Riscos e mitigação
+
+| Risco | Mitigação |
+|---|---|
+| GPUI ainda é pré-1.0 e tem pouca documentação | Fixar a versão no `Cargo.lock`; usar o código do Zed e do gpui-component como referência; manter o editor atrás de uma interface própria. |
+| Editor de blocos é a parte mais difícil | Começar com poucos tipos de bloco e uma seleção simples; criar testes de modelo (sem UI) para cada comando. |
+| Diferenças no Linux (Wayland/X11, IME, clipboard de imagem) | CI em Ubuntu desde a Fase 0; testar em GNOME e KDE antes de fechar cada fase. |
+| Perder dados | SQLite em WAL, snapshots Loro periódicos, backup automático diário do workspace. |
+
+---
+
+## 6. Uso da skill de engenharia reversa
+
+Fica para **interoperabilidade**: entender formatos de export de outras ferramentas (Notion,
+Obsidian, Confluence) para os importadores da Fase 6, e investigar o comportamento de apps de
+referência em pontos específicos (ex.: o formato de clipboard que o Notion usa ao colar).
+Nada de copiar código ou assets proprietários.
+
+---
+
+## 7. Próximos passos imediatos
+
+Fase 0 concluída; Fase 1 quase concluída. Faltam:
+
+1. Abas de páginas.
+2. Command palette (`⌘K` / `Ctrl+K`).
+3. Primeiro commit e repositório remoto, para a CI rodar.
+
+Depois disso, a Fase 2 (editor de blocos sobre Loro).

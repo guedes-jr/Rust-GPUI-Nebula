@@ -1,0 +1,16 @@
+//! Views do Nebula.
+//!
+//! [`Workspace`] é a view raiz da janela: barra de título, sidebar com a árvore
+//! de páginas e a página aberta (ou a lixeira). Guarda a árvore no
+//! [`nebula_storage::Store`] com autosave.
+
+pub mod assets;
+mod page_view;
+mod sidebar;
+mod workspace;
+
+pub use assets::Assets;
+pub use workspace::{GoBack, GoForward, NewPage, OpenTrash, ToggleSidebar, Workspace};
+
+/// Contexto de teclado da view raiz, para os atalhos em `nebula-app`.
+pub const WORKSPACE_CONTEXT: &str = "Workspace";

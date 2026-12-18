@@ -1,0 +1,56 @@
+# Nebula
+
+App desktop (macOS + Linux) no estilo Notion, 100% Rust, focado em documentação
+técnica com código e imagens. O plano completo está em [PLANO.md](PLANO.md).
+
+> Nome provisório.
+
+## Rodando
+
+```sh
+cargo run -p nebula-app          # abre o app
+cargo test --workspace           # testes
+cargo clippy --workspace --all-targets
+cargo fmt --all
+```
+
+O workspace fica em `~/Library/Application Support/Nebula/` (macOS) ou
+`~/.local/share/nebula/` (Linux). Para usar outro arquivo:
+`NEBULA_WORKSPACE=/caminho/teste.nebula cargo run -p nebula-app`.
+
+## Toolchain
+
+- Rust stable recente (o GPUI acompanha a última stable): `rustup update stable`.
+- **macOS:** Xcode Command Line Tools (`xcode-select --install`).
+- **Linux (Debian/Ubuntu):**
+
+  ```sh
+  sudo apt-get install -y clang pkg-config \
+    libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+    libx11-xcb-dev libxcb1-dev libvulkan-dev \
+    libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev
+  ```
+
+  Fedora: `sudo dnf install clang pkgconf libxkbcommon-x11-devel wayland-devel
+  libxcb-devel vulkan-loader-devel fontconfig-devel freetype-devel openssl-devel libzstd-devel`.
+
+## Estrutura
+
+| Crate | Papel |
+|---|---|
+| `nebula-app` | binário: janela, menus, atalhos |
+| `nebula-theme` | paleta, gradiente, fontes e tema do gpui-component |
+| `nebula-ui` | views: workspace, sidebar, página |
+| `nebula-model` | páginas e blocos, sem GPUI |
+| `nebula-storage` | SQLite (WAL), sem GPUI |
+| `nebula-editor`, `-search`, `-io` | reservados para as próximas fases |
+
+`model`, `storage`, `search` e `io` não dependem de GPUI.
+
+## Atalhos
+
+| Ação | macOS | Linux |
+|---|---|---|
+| Nova página | ⌘N | Ctrl+N |
+| Mostrar/ocultar sidebar | ⌘\ | Ctrl+\ |
+| Sair | ⌘Q | Ctrl+Q |

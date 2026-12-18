@@ -1,0 +1,15 @@
+[package]
+name = "nebula-theme"
+description = "Design tokens do Nebula: paleta, gradientes, tipografia e o tema do gpui-component."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+serde_json = "1"
+anyhow.workspace = true
+
+[lints]
+workspace = true

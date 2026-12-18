@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "UNLICENSED"
+publish = false
+
+[workspace.dependencies]
+# UI
+# gpui-kit fixa a versão do GPUI e reexporta gpui, gpui-base e gpui-component.
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter"] }
+
+# Internos
+nebula-theme = { path = "crates/nebula-theme" }
+nebula-ui = { path = "crates/nebula-ui" }
+nebula-model = { path = "crates/nebula-model" }
+nebula-storage = { path = "crates/nebula-storage" }
+# nebula-editor, -search e -io entram aqui quando forem usados.
+
+# Utilitários
+anyhow = "1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.dev]
+# GPUI fica bem mais fluido com as dependências otimizadas mesmo em debug.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
