@@ -6,6 +6,8 @@
 
 pub mod assets;
 mod page_view;
+mod palette;
+mod palette_view;
 mod sidebar;
 mod tab_bar;
 mod tabs;
@@ -14,7 +16,7 @@ mod workspace;
 pub use assets::Assets;
 pub use workspace::{
     ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenTrash, PreviousTab,
-    ToggleSidebar, Workspace,
+    ToggleCommandPalette, ToggleSidebar, Workspace,
 };
 
 /// Contexto de teclado da view raiz, para os atalhos em `nebula-app`.

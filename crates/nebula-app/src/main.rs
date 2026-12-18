@@ -7,7 +7,7 @@ use gpui_kit::{
 use nebula_storage::Store;
 use nebula_ui::{
     ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenTrash, PreviousTab,
-    ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
+    ToggleCommandPalette, ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
 };
 
 actions!(nebula, [Quit]);
@@ -36,6 +36,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(keys::NEW_PAGE, NewPage, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::GO_BACK, GoBack, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::GO_FORWARD, GoForward, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(keys::PALETTE, ToggleCommandPalette, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::NEW_TAB, NewTab, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::CLOSE_TAB, CloseTab, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE_CONTEXT)),
@@ -59,6 +60,7 @@ mod keys {
     pub const NEW_PAGE: &str = "cmd-n";
     pub const GO_BACK: &str = "cmd-[";
     pub const GO_FORWARD: &str = "cmd-]";
+    pub const PALETTE: &str = "cmd-k";
     pub const NEW_TAB: &str = "cmd-t";
     pub const CLOSE_TAB: &str = "cmd-w";
     pub const NEXT_TAB: &str = "cmd-shift-]";
@@ -75,6 +77,7 @@ mod keys {
     pub const NEW_PAGE: &str = "ctrl-n";
     pub const GO_BACK: &str = "alt-left";
     pub const GO_FORWARD: &str = "alt-right";
+    pub const PALETTE: &str = "ctrl-k";
     pub const NEW_TAB: &str = "ctrl-t";
     pub const CLOSE_TAB: &str = "ctrl-w";
     pub const NEXT_TAB: &str = "ctrl-pagedown";
@@ -98,6 +101,8 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Fechar aba", CloseTab),
         ]),
         Menu::new("Visualizar").items([
+            MenuItem::action("Buscar páginas e comandos", ToggleCommandPalette),
+            MenuItem::separator(),
             MenuItem::action("Mostrar/ocultar sidebar", ToggleSidebar),
             MenuItem::separator(),
             MenuItem::action("Voltar", GoBack),

@@ -2,7 +2,7 @@ use std::{collections::HashSet, time::Duration};
 
 use gpui_kit::{
     Action, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement, Render,
-    SharedString, Styled, Subscription, Task, Window, actions,
+    SharedString, Styled, Subscription, Task, TestSupportExt as _, Window, actions,
     component::{
         Disableable, Icon, IconName, Sizable, TitleBar,
         button::{Button, ButtonVariants},
@@ -12,13 +12,14 @@ use gpui_kit::{
     },
     div,
     prelude::*,
+    px,
 };
 use nebula_model::{PageId, PageTree, Placement};
 use nebula_storage::Store;
 use nebula_theme::{color, palette::*};
 
 pub(crate) use crate::tabs::Route;
-use crate::{WORKSPACE_CONTEXT, tabs::Tabs};
+use crate::{WORKSPACE_CONTEXT, palette_view::CommandPalette, tabs::Tabs};
 
 actions!(
     workspace,
@@ -31,7 +32,8 @@ actions!(
         NewTab,
         CloseTab,
         NextTab,
-        PreviousTab
+        PreviousTab,
+        ToggleCommandPalette
     ]
 );
 
@@ -48,7 +50,7 @@ const TABS_SETTING: &str = "session.tabs";
 
 /// A view raiz da janela.
 pub struct Workspace {
-    focus_handle: FocusHandle,
+    pub(crate) focus_handle: FocusHandle,
     pub(crate) tree: PageTree,
     store: Store,
     pub(crate) tabs: Tabs,
@@ -57,6 +59,7 @@ pub struct Workspace {
     pub(crate) title_input: Entity<InputState>,
     save_task: Option<Task<()>>,
     pub(crate) save_error: Option<SharedString>,
+    pub(crate) palette: Option<CommandPalette>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -110,6 +113,7 @@ impl Workspace {
             title_input,
             save_task: None,
             save_error,
+            palette: None,
             _subscriptions: subscriptions,
         };
         this.show_active(window, cx);
@@ -181,16 +185,30 @@ impl Workspace {
         self.changed(cx);
     }
 
-    fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_back(&mut self, _: &GoBack, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs.go_back(&self.tree) {
             self.show_active(window, cx);
         }
     }
 
-    fn go_forward(&mut self, _: &GoForward, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn go_forward(
+        &mut self,
+        _: &GoForward,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.tabs.go_forward(&self.tree) {
             self.show_active(window, cx);
         }
+    }
+
+    fn toggle_command_palette(
+        &mut self,
+        _: &ToggleCommandPalette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.toggle_palette(window, cx);
     }
 
     fn open_trash(&mut self, _: &OpenTrash, window: &mut Window, cx: &mut Context<Self>) {
@@ -212,7 +230,12 @@ impl Workspace {
         self.show_active(window, cx);
     }
 
-    fn close_active_tab(&mut self, _: &CloseTab, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn close_active_tab(
+        &mut self,
+        _: &CloseTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let index = self.tabs.active_index();
         self.close_tab(index, window, cx);
     }
@@ -274,7 +297,12 @@ impl Workspace {
         cx.notify();
     }
 
-    fn toggle_sidebar(&mut self, _: &ToggleSidebar, _: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_sidebar(
+        &mut self,
+        _: &ToggleSidebar,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.sidebar_open = !self.sidebar_open;
         cx.notify();
     }
@@ -392,7 +420,7 @@ impl Workspace {
     // Persistência
 
     /// Marca a árvore como alterada: redesenha e agenda o autosave.
-    fn changed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOSAVE_DELAY).await;
             this.update(cx, |this, cx| this.flush(cx)).ok();
@@ -521,6 +549,34 @@ impl Workspace {
                 .child(div().w_1())
                 .child(breadcrumb)
                 .child(div().flex_1())
+                .child(
+                    h_flex()
+                        .id("open-palette")
+                        .test_support()
+                        .h(px(26.))
+                        .w(px(220.))
+                        .px_2p5()
+                        .gap_2()
+                        .rounded_md()
+                        .border_1()
+                        .border_color(color(BORDER))
+                        .bg(color(BG_BASE))
+                        .text_sm()
+                        .text_color(color(TEXT_FAINT))
+                        .cursor_pointer()
+                        .hover(|style| style.border_color(color(BORDER_STRONG)))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_palette(window, cx)),
+                        )
+                        .child(Icon::new(IconName::Search).xsmall())
+                        .child(div().flex_1().child("Buscar…"))
+                        .child(crate::palette_view::kbd(if cfg!(target_os = "macos") {
+                            "⌘K"
+                        } else {
+                            "Ctrl+K"
+                        })),
+                )
+                .child(div().w_2())
                 .when_some(self.save_error.clone(), |this, error| {
                     this.child(
                         h_flex()
@@ -543,7 +599,9 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let palette = self.render_palette(cx);
         v_flex()
+            .relative()
             .size_full()
             .bg(color(BG_BASE))
             .text_color(color(TEXT_PRIMARY))
@@ -560,6 +618,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::next_tab))
             .on_action(cx.listener(Self::previous_tab))
             .on_action(cx.listener(Self::activate_tab_action))
+            .on_action(cx.listener(Self::toggle_command_palette))
             .child(self.render_title_bar(cx))
             .child(
                 h_flex()
@@ -583,6 +642,7 @@ impl Render for Workspace {
                             }),
                     ),
             )
+            .children(palette)
     }
 }
 
@@ -932,5 +992,165 @@ mod tests {
             [Some(Route::Trash), Some(p[4])]
         );
         assert_eq!(restored.active_index(), 0);
+    }
+
+    fn bind_palette_keys(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            cx.bind_keys([KeyBinding::new(
+                "cmd-k",
+                ToggleCommandPalette,
+                Some(WORKSPACE_CONTEXT),
+            )])
+        });
+    }
+
+    fn type_in_palette(
+        cx: &mut TestAppContext,
+        window: WindowHandle<Root>,
+        keys: &[&str],
+        text: &str,
+    ) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            for key in keys {
+                window.press(key, cx);
+            }
+            if !text.is_empty() {
+                window.input(text, cx);
+            }
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn press(cx: &mut TestAppContext, window: WindowHandle<Root>, key: &str) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.press(key, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    fn palette_open(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> bool {
+        workspace.read_with(cx, |this, _| this.palette.is_some())
+    }
+
+    #[gpui_kit::test]
+    async fn palette_finds_a_page_and_opens_it_with_enter(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        bind_palette_keys(cx);
+        type_in_palette(cx, window, &["cmd-k"], "decisoes");
+        assert!(palette_open(cx, &workspace));
+        press(cx, window, "enter");
+
+        assert!(!palette_open(cx, &workspace));
+        let title = workspace.read_with(cx, |this, _| {
+            this.active_page()
+                .and_then(|id| this.tree.get(id))
+                .unwrap()
+                .title
+                .clone()
+        });
+        assert_eq!(title, "Decisões (ADRs)");
+    }
+
+    #[gpui_kit::test]
+    async fn palette_arrows_move_the_selection_and_escape_closes(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        bind_palette_keys(cx);
+        type_in_palette(cx, window, &["cmd-k", "down", "down"], "");
+        let selected =
+            || move |this: &Workspace, _: &gpui_kit::App| this.palette.as_ref().unwrap().selected;
+        assert_eq!(workspace.read_with(cx, selected()), 2);
+        press(cx, window, "up");
+        assert_eq!(workspace.read_with(cx, selected()), 1);
+        press(cx, window, "up");
+        press(cx, window, "up");
+        let last =
+            workspace.read_with(cx, |this, _| this.palette.as_ref().unwrap().items.len() - 1);
+        assert_eq!(workspace.read_with(cx, selected()), last, "dá a volta");
+
+        press(cx, window, "escape");
+        assert!(!palette_open(cx, &workspace));
+        let focused = cx
+            .update_window(window.into(), |_, window, cx| {
+                workspace.read(cx).focus_handle.is_focused(window)
+            })
+            .unwrap();
+        assert!(focused, "o foco volta para o workspace");
+    }
+
+    #[gpui_kit::test]
+    async fn palette_creates_a_page_with_the_typed_title(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        bind_palette_keys(cx);
+        type_in_palette(cx, window, &["cmd-k"], "Runbook de deploy");
+        let last = workspace.read_with(cx, |this, _| {
+            let palette = this.palette.as_ref().unwrap();
+            assert_eq!(
+                palette.items.last(),
+                Some(&crate::palette::PaletteItem::CreatePage(
+                    "Runbook de deploy".into()
+                ))
+            );
+            palette.items.len() - 1
+        });
+        update(cx, window, &workspace, |this, window, cx| {
+            this.run_palette_item(last, false, window, cx)
+        });
+        let id = workspace.read_with(cx, |this, _| this.active_page().unwrap());
+        assert_eq!(
+            workspace.read_with(cx, |this, cx| this.title_input.read(cx).value()),
+            "Runbook de deploy"
+        );
+        assert_eq!(
+            saved(cx, &workspace).get(id).unwrap().title,
+            "Runbook de deploy"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn palette_secondary_enter_opens_in_a_new_tab(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        bind_palette_keys(cx);
+        type_in_palette(cx, window, &["cmd-k"], "snippets");
+        press(cx, window, "cmd-enter");
+        let (routes, active) = routes(cx, &workspace);
+        assert_eq!((routes.len(), active), (2, 1));
+    }
+
+    #[gpui_kit::test]
+    async fn palette_runs_commands_and_closes_on_outside_click(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        bind_palette_keys(cx);
+        type_in_palette(cx, window, &["cmd-k"], "lixeira");
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("palette-item", 0usize), cx);
+        })
+        .unwrap();
+        assert_eq!(
+            workspace.read_with(cx, |this, _| this.route()),
+            Some(Route::Trash)
+        );
+        assert!(!palette_open(cx, &workspace));
+
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click("open-palette", cx);
+        })
+        .unwrap();
+        assert!(palette_open(cx, &workspace));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let panel = window.find("command-palette").bounds();
+            assert!(
+                panel.size.height < px(560.),
+                "o painel não estica: {panel:?}"
+            );
+            window.click_at("palette-backdrop", gpui_kit::point(px(20.), px(20.)), cx);
+        })
+        .unwrap();
+        assert!(!palette_open(cx, &workspace), "clicar fora fecha");
     }
 }
