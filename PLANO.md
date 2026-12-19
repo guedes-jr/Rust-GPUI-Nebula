@@ -130,9 +130,9 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Templates de documentação (ex.: README, ADR, runbook, guia de API).
 
 ### Fase 6 — Import/Export (≈1 semana)
-- [ ] Exportar página/árvore para **Markdown + pasta de imagens**, **HTML estático** e **PDF**.
-- [ ] Importar Markdown (arquivo ou pasta) e o **export do Notion** (Markdown/CSV).
-- [ ] Copiar página como Markdown.
+- [x] Exportar página/árvore para **Markdown + pasta de imagens**, **HTML estático** e **PDF**. *(PDF pelo diálogo de impressão do navegador)*
+- [x] Importar Markdown (arquivo ou pasta) e o **export do Notion** (Markdown/CSV). *(tabelas CSV ficam de fora, com aviso)*
+- [x] Copiar página como Markdown.
 
 ### Fase 7 — Polimento e distribuição (≈1–2 semanas)
 - [ ] Performance: virtualização de blocos em páginas longas, meta de abertura < 300 ms e
@@ -174,8 +174,9 @@ Nada de copiar código ou assets proprietários.
 
 ## 7. Próximos passos imediatos
 
-Fases 0 a 5 concluídas (o bloco toggle e o nome de arquivo em código ficaram
+Fases 0 a 6 concluídas (o bloco toggle e o nome de arquivo em código ficaram
 para depois). Próximos:
 
-1. Fase 6: exportar (Markdown + imagens, HTML, PDF) e importar (Markdown, Notion).
+1. Fase 7: performance (virtualização, thumbnails), configurações, seleção de
+   blocos com o mouse e builds .dmg / AppImage / .deb.
 2. Repositório remoto, para a CI rodar.

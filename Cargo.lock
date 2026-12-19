@@ -4954,6 +4954,11 @@ dependencies = [
 [[package]]
 name = "nebula-io"
 version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nebula-model",
+ "nebula-storage",
+]
 
 [[package]]
 name = "nebula-model"
@@ -4995,6 +5000,7 @@ dependencies = [
  "anyhow",
  "gpui-kit",
  "nebula-editor",
+ "nebula-io",
  "nebula-model",
  "nebula-storage",
  "nebula-theme",

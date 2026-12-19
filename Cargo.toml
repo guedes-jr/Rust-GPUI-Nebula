@@ -39,7 +39,7 @@ nebula-ui = { path = "crates/nebula-ui" }
 nebula-model = { path = "crates/nebula-model" }
 nebula-storage = { path = "crates/nebula-storage" }
 nebula-editor = { path = "crates/nebula-editor" }
-# nebula-search e -io entram aqui quando forem usados.
+nebula-io = { path = "crates/nebula-io" }
 
 # Utilitários
 anyhow = "1"

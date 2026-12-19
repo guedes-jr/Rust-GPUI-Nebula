@@ -390,6 +390,19 @@ impl Workspace {
                     }),
                 )
                 .separator()
+                .item(action("Copiar como Markdown", |ws, id, _, cx| {
+                    ws.copy_page_markdown(id, cx)
+                }))
+                .item(action("Exportar como Markdown…", |ws, id, window, cx| {
+                    ws.export_page(id, nebula_io::Format::Markdown, window, cx)
+                }))
+                .item(action("Exportar como HTML…", |ws, id, window, cx| {
+                    ws.export_page(id, nebula_io::Format::Html, window, cx)
+                }))
+                .item(action("Exportar como PDF…", |ws, id, _, cx| {
+                    ws.export_pdf(id, cx)
+                }))
+                .separator()
                 .item(
                     action("Mover para a lixeira", |ws, id, window, cx| {
                         ws.trash_page(id, window, cx)

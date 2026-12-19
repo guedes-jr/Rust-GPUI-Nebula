@@ -171,6 +171,23 @@ impl Workspace {
             Command::GoForward => self.go_forward(&GoForward, window, cx),
             Command::OpenTrash => self.navigate(Route::Trash, window, cx),
             Command::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
+            Command::Import => self.import_markdown(window, cx),
+            command => {
+                let Some(id) = self.active_page() else {
+                    return;
+                };
+                match command {
+                    Command::ExportMarkdown => {
+                        self.export_page(id, nebula_io::Format::Markdown, window, cx)
+                    }
+                    Command::ExportHtml => {
+                        self.export_page(id, nebula_io::Format::Html, window, cx)
+                    }
+                    Command::ExportPdf => self.export_pdf(id, cx),
+                    Command::CopyMarkdown => self.copy_page_markdown(id, cx),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -555,6 +572,11 @@ fn command_icon(command: Command) -> impl IntoElement {
         Command::GoForward => Icon::new(IconName::ArrowRight),
         Command::OpenTrash => Icon::new(LucideIcon::Trash),
         Command::ToggleSidebar => Icon::new(IconName::PanelLeft),
+        Command::ExportMarkdown | Command::ExportHtml | Command::ExportPdf => {
+            Icon::new(IconName::ExternalLink)
+        }
+        Command::CopyMarkdown => Icon::new(IconName::Copy),
+        Command::Import => Icon::new(IconName::FolderOpen),
     };
     div().text_color(color(TEXT_MUTED)).child(icon.small())
 }

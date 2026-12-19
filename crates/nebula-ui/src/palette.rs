@@ -22,10 +22,15 @@ pub(crate) enum Command {
     GoForward,
     OpenTrash,
     ToggleSidebar,
+    ExportMarkdown,
+    ExportHtml,
+    ExportPdf,
+    CopyMarkdown,
+    Import,
 }
 
 impl Command {
-    pub(crate) const ALL: [Command; 7] = [
+    pub(crate) const ALL: [Command; 12] = [
         Command::NewPage,
         Command::NewTab,
         Command::CloseTab,
@@ -33,6 +38,11 @@ impl Command {
         Command::GoForward,
         Command::OpenTrash,
         Command::ToggleSidebar,
+        Command::ExportMarkdown,
+        Command::ExportHtml,
+        Command::ExportPdf,
+        Command::CopyMarkdown,
+        Command::Import,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -44,6 +54,11 @@ impl Command {
             Command::GoForward => "Avançar",
             Command::OpenTrash => "Abrir a lixeira",
             Command::ToggleSidebar => "Mostrar/ocultar sidebar",
+            Command::ExportMarkdown => "Exportar página como Markdown…",
+            Command::ExportHtml => "Exportar página como HTML…",
+            Command::ExportPdf => "Exportar página como PDF…",
+            Command::CopyMarkdown => "Copiar página como Markdown",
+            Command::Import => "Importar Markdown ou export do Notion…",
         }
     }
 
@@ -57,6 +72,11 @@ impl Command {
             Command::GoForward => "histórico próximo",
             Command::OpenTrash => "excluídas restaurar apagar",
             Command::ToggleSidebar => "painel lateral",
+            Command::ExportMarkdown => "salvar baixar md arquivo",
+            Command::ExportHtml => "salvar site web arquivo",
+            Command::ExportPdf => "imprimir salvar arquivo",
+            Command::CopyMarkdown => "clipboard area de transferencia md",
+            Command::Import => "abrir arquivo pasta notion md",
         }
     }
 
@@ -99,7 +119,12 @@ impl Command {
                     "Alt+→"
                 }
             }
-            Command::OpenTrash => "",
+            Command::OpenTrash
+            | Command::ExportMarkdown
+            | Command::ExportHtml
+            | Command::ExportPdf
+            | Command::CopyMarkdown
+            | Command::Import => "",
             Command::ToggleSidebar => {
                 if mac {
                     "⌘\\"

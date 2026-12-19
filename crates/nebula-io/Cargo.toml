@@ -1,11 +1,15 @@
 [package]
 name = "nebula-io"
+description = "Importar e exportar páginas do Nebula (Markdown, HTML, PDF, Notion), sem GPUI."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [dependencies]
+nebula-model.workspace = true
+nebula-storage.workspace = true
+anyhow.workspace = true
 
 [lints]
 workspace = true

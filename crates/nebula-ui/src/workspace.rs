@@ -67,7 +67,7 @@ pub(crate) struct OpenEditor {
 pub struct Workspace {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tree: PageTree,
-    store: Store,
+    pub(crate) store: Store,
     /// Onde ficam as imagens e os anexos das páginas.
     pub(crate) assets: AssetLibrary,
     pub(crate) tabs: Tabs,
@@ -83,6 +83,9 @@ pub struct Workspace {
     pub(crate) editors: HashMap<PageId, OpenEditor>,
     /// Páginas com conteúdo ainda não gravado.
     dirty_content: HashSet<PageId>,
+    /// Aviso curto na barra de título ("Exportado: 3 páginas").
+    pub(crate) notice: Option<SharedString>,
+    pub(crate) notice_reset: Option<Task<()>>,
     /// Seletor de ícone aberto na página atual.
     pub(crate) icon_picker: bool,
     /// A última lista de páginas enviada aos editores (para `[[`).
@@ -173,6 +176,8 @@ impl Workspace {
             dirty_content: HashSet::new(),
             page_refs: Vec::new(),
             icon_picker: false,
+            notice: None,
+            notice_reset: None,
             _subscriptions: subscriptions,
         };
         this.show_active(window, cx);
@@ -658,7 +663,7 @@ impl Workspace {
     }
 
     /// Grava agora, se houver algo pendente.
-    fn flush(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn flush(&mut self, cx: &mut Context<Self>) {
         if self.save_task.take().is_none() {
             return;
         }
@@ -835,6 +840,17 @@ impl Workspace {
                         })),
                 )
                 .child(div().w_2())
+                .when_some(self.notice.clone(), |this, notice| {
+                    this.child(
+                        h_flex()
+                            .gap_1()
+                            .mr_2()
+                            .text_xs()
+                            .text_color(color(TEXT_MUTED))
+                            .child(Icon::new(IconName::Check).xsmall())
+                            .child(notice),
+                    )
+                })
                 .when_some(self.save_error.clone(), |this, error| {
                     this.child(
                         h_flex()
@@ -1660,5 +1676,145 @@ mod tests {
             stored.get(runbooks).unwrap().cover.as_deref(),
             Some("gradient:0")
         );
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nebula-ui-{name}-{}", PageId::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[gpui_kit::test]
+    async fn exports_the_page_tree_as_markdown(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let guide = workspace.read_with(cx, |this, _| this.tree.roots().nth(1).unwrap().id);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(guide, window, cx);
+            this.focus_editor(guide, window, cx);
+        });
+        steps(cx, window, &["Visão geral do **sistema**"]);
+        let dir = temp_dir("export");
+        let exported = update(cx, window, &workspace, |this, _, cx| {
+            this.export_page_to(guide, nebula_io::Format::Markdown, &dir, cx)
+        })
+        .unwrap();
+        assert_eq!(exported.pages, 4, "o guia e as 3 páginas abaixo dele");
+        let text = std::fs::read_to_string(&exported.entry).unwrap();
+        assert!(text.starts_with("# 🏗️ Guia de Arquitetura\n"), "{text}");
+        assert!(
+            text.contains("Visão geral do **sistema**"),
+            "texto ainda não salvo também vai: {text}"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn copies_the_page_as_markdown(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let home = workspace.read_with(cx, |this, _| this.tree.roots().next().unwrap().id);
+        update(cx, window, &workspace, |this, _, cx| {
+            this.copy_page_markdown(home, cx)
+        });
+        let copied = cx.update(|cx| {
+            cx.read_from_clipboard()
+                .and_then(|item| item.text())
+                .unwrap()
+        });
+        assert!(copied.starts_with("# 🏠 Início\n\nBem-vindo"), "{copied}");
+        assert!(workspace.read_with(cx, |this, _| this.notice.is_some()));
+    }
+
+    #[gpui_kit::test]
+    async fn imports_a_notion_style_folder(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let dir = temp_dir("import");
+        let root = dir.join("Wiki");
+        let id = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d";
+        std::fs::create_dir_all(root.join(format!("Onboarding {id}"))).unwrap();
+        std::fs::write(
+            root.join(format!("Onboarding {id}.md")),
+            "# Onboarding\n\n- [ ] ler o guia\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join(format!("Onboarding {id}/Ferramentas {id}.md")),
+            "# Ferramentas\n\n```bash\nbrew install git\n```\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("Tarefas.csv"), "a").unwrap();
+
+        update(cx, window, &workspace, |this, window, cx| {
+            this.import_paths(vec![root.clone()], window, cx)
+        });
+        let (wiki, onboarding, tools) = workspace.read_with(cx, |this, _| {
+            let find = |title: &str| {
+                this.tree
+                    .all()
+                    .iter()
+                    .find(|page| page.title == title)
+                    .map(|page| page.id)
+            };
+            (
+                find("Wiki").unwrap(),
+                find("Onboarding").unwrap(),
+                find("Ferramentas").unwrap(),
+            )
+        });
+        workspace.read_with(cx, |this, _| {
+            assert_eq!(this.tree.get(onboarding).unwrap().parent, Some(wiki));
+            assert_eq!(this.tree.get(tools).unwrap().parent, Some(onboarding));
+            assert_eq!(
+                this.active_page(),
+                Some(wiki),
+                "abre a primeira página importada"
+            );
+            let notice = this.notice.clone().unwrap();
+            assert!(
+                notice.contains("3 páginas") && notice.contains("1 tabela"),
+                "{notice}"
+            );
+        });
+        assert_eq!(
+            stored_text(cx, &workspace, tools).as_deref(),
+            Some("brew install git")
+        );
+        // Abrir carrega o conteúdo importado no editor.
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(onboarding, window, cx)
+        });
+        let text = workspace.read_with(cx, |this, cx| {
+            this.editors[&onboarding].editor.read(cx).plain_text()
+        });
+        assert_eq!(text, "ler o guia");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn exported_markdown_imports_back(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let home = workspace.read_with(cx, |this, _| this.tree.roots().next().unwrap().id);
+        let dir = temp_dir("roundtrip");
+        let exported = update(cx, window, &workspace, |this, _, cx| {
+            this.export_page_to(home, nebula_io::Format::Markdown, &dir, cx)
+        })
+        .unwrap();
+        let before = workspace.read_with(cx, |this, cx| this.page_blocks(home, cx).len());
+        update(cx, window, &workspace, |this, window, cx| {
+            this.import_paths(vec![exported.entry.clone()], window, cx)
+        });
+        let imported = workspace.read_with(cx, |this, _| this.active_page().unwrap());
+        assert_ne!(imported, home);
+        let (title, icon) = workspace.read_with(cx, |this, _| {
+            let page = this.tree.get(imported).unwrap();
+            (page.title.clone(), page.icon.clone())
+        });
+        assert_eq!(
+            (title.as_str(), icon.as_deref()),
+            ("Início", Some("🏠")),
+            "o ícone volta separado"
+        );
+        let after = workspace.read_with(cx, |this, cx| this.page_blocks(imported, cx).len());
+        assert_eq!(after, before);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

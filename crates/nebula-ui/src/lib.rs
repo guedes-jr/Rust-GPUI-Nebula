@@ -12,6 +12,7 @@ mod palette_view;
 mod sidebar;
 mod tab_bar;
 mod tabs;
+mod transfer;
 mod workspace;
 
 pub use assets::Assets;

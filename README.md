@@ -46,7 +46,8 @@ com o hash do conteúdo como nome.
 | `nebula-model` | árvore de páginas e blocos (Loro), sem GPUI |
 | `nebula-storage` | SQLite (WAL), sem GPUI |
 | `nebula-editor` | editor de blocos da página |
-| `nebula-search`, `-io` | reservados para as próximas fases |
+| `nebula-io` | importar e exportar (Markdown, HTML, PDF, Notion), sem GPUI |
+| `nebula-search` | reservado (a busca está no SQLite, em `nebula-storage`) |
 
 `model`, `storage`, `search` e `io` não dependem de GPUI.
 
