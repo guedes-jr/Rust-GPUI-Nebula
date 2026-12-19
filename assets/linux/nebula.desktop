@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Nebula
+Comment=Documentação técnica com código e imagens
+Exec=nebula %F
+Icon=nebula
+Terminal=false
+Categories=Office;Development;Documentation;
+Keywords=notas;documentação;markdown;wiki;
+StartupWMClass=dev.nebula.Nebula

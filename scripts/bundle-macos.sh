@@ -1,0 +1,83 @@
+#!/usr/bin/env bash
+# Gera dist/Nebula.app e dist/Nebula-<versão>.dmg.
+#
+# Assinatura e notarização são opcionais:
+#   NEBULA_SIGN_IDENTITY="Developer ID Application: Nome (TEAMID)"  assina o app
+#   NEBULA_NOTARY_PROFILE="perfil"   notariza (perfil criado com
+#                                    `xcrun notarytool store-credentials`)
+# Sem elas, o app abre na máquina que o gerou (em outras, o Gatekeeper pede
+# "Abrir" com o botão direito).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+VERSION=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+DIST=dist
+APP="$DIST/Nebula.app"
+DMG="$DIST/Nebula-$VERSION.dmg"
+
+echo "› build release ($VERSION)"
+cargo build --release -p nebula-app
+
+echo "› montando $APP"
+rm -rf "$APP" "$DMG"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp target/release/nebula "$APP/Contents/MacOS/nebula"
+
+# Ícone: o PNG de 1024px vira um .icns com todos os tamanhos.
+ICONSET=$(mktemp -d)/Nebula.iconset
+mkdir -p "$ICONSET"
+for size in 16 32 128 256 512; do
+  sips -z $size $size assets/app/icon.png --out "$ICONSET/icon_${size}x${size}.png" >/dev/null
+  double=$((size * 2))
+  sips -z $double $double assets/app/icon.png --out "$ICONSET/icon_${size}x${size}@2x.png" >/dev/null
+done
+iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/Nebula.icns"
+
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Nebula</string>
+  <key>CFBundleDisplayName</key><string>Nebula</string>
+  <key>CFBundleIdentifier</key><string>dev.nebula.Nebula</string>
+  <key>CFBundleVersion</key><string>$VERSION</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleExecutable</key><string>nebula</string>
+  <key>CFBundleIconFile</key><string>Nebula</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleDevelopmentRegion</key><string>pt-BR</string>
+  <key>LSMinimumSystemVersion</key><string>11.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Nebula</string>
+</dict>
+</plist>
+PLIST
+
+if [[ -n "${NEBULA_SIGN_IDENTITY:-}" ]]; then
+  echo "› assinando com $NEBULA_SIGN_IDENTITY"
+  codesign --force --options runtime --timestamp --sign "$NEBULA_SIGN_IDENTITY" "$APP"
+else
+  # Assinatura ad hoc: o app abre nesta máquina sem avisos.
+  codesign --force --sign - "$APP"
+fi
+
+echo "› gerando $DMG"
+STAGE=$(mktemp -d)
+cp -R "$APP" "$STAGE/"
+ln -s /Applications "$STAGE/Applications"
+hdiutil create -volname "Nebula" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+
+if [[ -n "${NEBULA_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --sign "$NEBULA_SIGN_IDENTITY" "$DMG"
+fi
+if [[ -n "${NEBULA_NOTARY_PROFILE:-}" ]]; then
+  echo "› notarizando"
+  xcrun notarytool submit "$DMG" --keychain-profile "$NEBULA_NOTARY_PROFILE" --wait
+  xcrun stapler staple "$DMG"
+fi
+
+echo "✓ $APP"
+echo "✓ $DMG"

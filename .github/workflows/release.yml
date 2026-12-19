@@ -1,0 +1,78 @@
+name: Release
+
+# Ao publicar uma tag v*, gera o .dmg (macOS) e o .deb/AppImage (Linux) e
+# anexa ao release. Assinatura e notarização da Apple são opcionais: defina os
+# secrets MACOS_CERTIFICATE (p12 em base64), MACOS_CERTIFICATE_PASSWORD,
+# MACOS_SIGN_IDENTITY e, para notarizar, APPLE_ID, APPLE_TEAM_ID e
+# APPLE_APP_PASSWORD.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    env:
+      # Os passos opcionais olham estes (o if de um passo não vê o env dele).
+      HAS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      HAS_NOTARY: ${{ secrets.APPLE_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Certificado (opcional)
+        if: env.HAS_CERTIFICATE == 'true'
+        env:
+          MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+        run: |
+          echo "$MACOS_CERTIFICATE" | base64 --decode > cert.p12
+          security create-keychain -p ci build.keychain
+          security default-keychain -s build.keychain
+          security unlock-keychain -p ci build.keychain
+          security import cert.p12 -k build.keychain -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k ci build.keychain
+      - name: Perfil de notarização (opcional)
+        if: env.HAS_NOTARY == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: xcrun notarytool store-credentials nebula --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_PASSWORD"
+      - name: Bundle
+        env:
+          NEBULA_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NEBULA_NOTARY_PROFILE: ${{ env.HAS_NOTARY == 'true' && 'nebula' || '' }}
+        run: ./scripts/bundle-macos.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.dmg
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Dependências
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang pkg-config libfuse2 \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libxcb1-dev libvulkan-dev \
+            libfontconfig-dev libfreetype-dev libssl-dev libzstd-dev
+          curl -L -o appimagetool https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Bundle
+        env:
+          NEBULA_APPIMAGETOOL: ./appimagetool
+        run: ./scripts/bundle-linux.sh
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/*.deb
+            dist/*.AppImage

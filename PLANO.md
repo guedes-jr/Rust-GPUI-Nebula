@@ -138,7 +138,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Performance: virtualização de blocos em páginas longas, meta de abertura < 300 ms e
       digitação < 8 ms por frame. *(2000 blocos: abre em ~70 ms, ~0,8 ms por frame)*
 - [x] Configurações: fonte, largura da página, atalhos. *(atalhos listados; editar atalhos fica para depois)*
-- [ ] Builds `.dmg` (macOS, com assinatura e notarização) e `AppImage`/`.deb` (Linux).
+- [x] Builds `.dmg` (macOS, com assinatura e notarização) e `AppImage`/`.deb` (Linux). *(scripts em `scripts/`; assinatura/notarização precisam de uma conta Apple Developer; o build de Linux roda na CI de release e ainda não foi testado numa máquina Linux)*
 - [ ] Auto-update (fase opcional).
 
 ### Fase 8 — Compartilhamento e cloud (a alinhar depois)
@@ -174,9 +174,11 @@ Nada de copiar código ou assets proprietários.
 
 ## 7. Próximos passos imediatos
 
-Fases 0 a 6 concluídas (o bloco toggle e o nome de arquivo em código ficaram
+Fases 0 a 7 concluídas (o bloco toggle e o nome de arquivo em código ficaram
 para depois). Próximos:
 
-1. Fase 7: performance (virtualização, thumbnails), configurações, seleção de
-   blocos com o mouse e builds .dmg / AppImage / .deb.
-2. Repositório remoto, para a CI rodar.
+1. Repositório remoto, para a CI e o release rodarem (e testar o build de Linux).
+2. Pendências menores: bloco toggle, nome de arquivo em código, alinhamento de
+   imagem, miniaturas, limpeza de assets órfãos, tabelas, seleção arrastando o
+   mouse, editar atalhos, auto-update.
+3. Fase 8 (compartilhamento e cloud), quando alinharmos.

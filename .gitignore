@@ -5,3 +5,6 @@
 *.nebula
 *.nebula-wal
 *.nebula-shm
+
+# Instaladores gerados pelos scripts
+/dist

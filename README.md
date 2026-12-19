@@ -20,6 +20,22 @@ O workspace fica em `~/Library/Application Support/Nebula/` (macOS) ou
 Imagens e anexos ficam na pasta `assets/` ao lado do arquivo do workspace,
 com o hash do conteúdo como nome.
 
+## Instaladores
+
+```sh
+./scripts/bundle-macos.sh   # dist/Nebula.app e dist/Nebula-<versão>.dmg
+./scripts/bundle-linux.sh   # dist/nebula_<versão>_<arq>.deb e, com o appimagetool, o AppImage
+```
+
+No macOS, sem configuração o app recebe uma assinatura ad hoc (abre na máquina
+que o gerou; em outras, o Gatekeeper pede "Abrir" com o botão direito). Para
+distribuir, defina `NEBULA_SIGN_IDENTITY="Developer ID Application: …"` e, para
+notarizar, `NEBULA_NOTARY_PROFILE` (perfil do `xcrun notarytool store-credentials`).
+
+Uma tag `v*` publicada no GitHub roda `.github/workflows/release.yml`, que gera
+os instaladores das duas plataformas e anexa ao release (assinatura opcional,
+pelos secrets descritos no arquivo).
+
 ## Toolchain
 
 - Rust stable recente (o GPUI acompanha a última stable): `rustup update stable`.
