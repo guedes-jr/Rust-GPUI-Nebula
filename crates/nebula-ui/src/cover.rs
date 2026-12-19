@@ -119,6 +119,10 @@ impl Workspace {
             .set_cover(id, cover.map(|cover| cover.encode()))
             .is_ok()
         {
+            if let Some(open) = self.editors.get(&id) {
+                open.editor
+                    .update(cx, |editor, cx| editor.refresh_chrome(cx));
+            }
             self.changed(cx);
         }
     }

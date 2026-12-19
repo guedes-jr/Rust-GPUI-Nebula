@@ -1,0 +1,358 @@
+//! Configurações: largura da página, tamanho e fonte do texto. Guardadas no
+//! workspace (`settings`) e aplicadas a todos os editores.
+
+use gpui_kit::{
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    TestSupportExt as _,
+    component::{h_flex, v_flex},
+    div,
+    prelude::*,
+    px,
+};
+use nebula_theme::{accent_gradient, accent_gradient_alpha, color, palette::*};
+
+use crate::workspace::Workspace;
+
+/// Chave, em `settings`, das configurações.
+pub(crate) const SETTINGS_KEY: &str = "preferences";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageWidth {
+    Normal,
+    Wide,
+    Full,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TextFont {
+    Inter,
+    System,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Settings {
+    pub(crate) width: PageWidth,
+    /// Tamanho do texto corrido, em px (os títulos acompanham).
+    pub(crate) text_size: u8,
+    pub(crate) font: TextFont,
+}
+
+pub(crate) const TEXT_SIZES: [u8; 6] = [13, 14, 15, 16, 17, 18];
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            width: PageWidth::Normal,
+            text_size: 15,
+            font: TextFont::Inter,
+        }
+    }
+}
+
+impl Settings {
+    pub(crate) fn page_width(&self) -> f32 {
+        match self.width {
+            PageWidth::Normal => nebula_editor::DEFAULT_COLUMN_WIDTH,
+            PageWidth::Wide => 1000.,
+            PageWidth::Full => 10_000.,
+        }
+    }
+
+    pub(crate) fn font_family(&self) -> &'static str {
+        match self.font {
+            TextFont::Inter => nebula_theme::UI_FONT,
+            TextFont::System => ".SystemUIFont",
+        }
+    }
+
+    /// `chave=valor` por linha; chaves desconhecidas são ignoradas.
+    pub(crate) fn encode(&self) -> String {
+        let width = match self.width {
+            PageWidth::Normal => "normal",
+            PageWidth::Wide => "wide",
+            PageWidth::Full => "full",
+        };
+        let font = match self.font {
+            TextFont::Inter => "inter",
+            TextFont::System => "system",
+        };
+        format!("width={width}\ntext_size={}\nfont={font}", self.text_size)
+    }
+
+    pub(crate) fn decode(text: &str) -> Self {
+        let mut settings = Settings::default();
+        for line in text.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            match (key.trim(), value.trim()) {
+                ("width", "normal") => settings.width = PageWidth::Normal,
+                ("width", "wide") => settings.width = PageWidth::Wide,
+                ("width", "full") => settings.width = PageWidth::Full,
+                ("font", "inter") => settings.font = TextFont::Inter,
+                ("font", "system") => settings.font = TextFont::System,
+                ("text_size", size) => {
+                    if let Ok(size) = size.parse::<u8>()
+                        && TEXT_SIZES.contains(&size)
+                    {
+                        settings.text_size = size;
+                    }
+                }
+                _ => {}
+            }
+        }
+        settings
+    }
+}
+
+/// Os atalhos, para a tela de configurações.
+fn shortcuts() -> Vec<(&'static str, &'static str)> {
+    let mac = cfg!(target_os = "macos");
+    let pick = |mac_keys: &'static str, other: &'static str| if mac { mac_keys } else { other };
+    vec![
+        ("Buscar páginas, conteúdo e comandos", pick("⌘K", "Ctrl+K")),
+        ("Nova página", pick("⌘N", "Ctrl+N")),
+        ("Nova aba / fechar aba", pick("⌘T / ⌘W", "Ctrl+T / Ctrl+W")),
+        ("Voltar / avançar", pick("⌘[ / ⌘]", "Alt+← / Alt+→")),
+        ("Mostrar/ocultar sidebar", pick("⌘\\", "Ctrl+\\")),
+        (
+            "Negrito / itálico / código",
+            pick("⌘B / ⌘I / ⌘E", "Ctrl+B / Ctrl+I / Ctrl+E"),
+        ),
+        ("Link no texto selecionado", pick("⌘K", "Ctrl+K")),
+        ("Escolher o tipo de bloco", "/"),
+        ("Link para outra página", "[["),
+        ("Selecionar o bloco", "Esc"),
+        ("Sair de um bloco de código", pick("⌘Enter", "Ctrl+Enter")),
+        ("Configurações", pick("⌘,", "Ctrl+,")),
+    ]
+}
+
+impl Workspace {
+    pub(crate) fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
+        if self.settings == settings {
+            return;
+        }
+        self.settings = settings;
+        self.store
+            .set_setting(SETTINGS_KEY, &settings.encode())
+            .ok();
+        self.apply_settings(cx);
+        cx.notify();
+    }
+
+    /// Passa as configurações aos editores abertos.
+    pub(crate) fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let settings = self.settings;
+        for open in self.editors.values() {
+            open.editor.update(cx, |editor, cx| {
+                editor.set_column_width(settings.page_width(), cx);
+                editor.set_text_size(settings.text_size as f32, cx);
+                editor.set_font_family(settings.font_family(), cx);
+            });
+        }
+    }
+
+    pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = self.settings;
+        let option = |id: SharedString, label: SharedString, active: bool| {
+            div()
+                .id(id)
+                .test_support()
+                .px_3()
+                .py_1p5()
+                .rounded_md()
+                .text_sm()
+                .cursor_pointer()
+                .border_1()
+                .map(|this| {
+                    if active {
+                        this.border_color(color(ACCENT_VIOLET))
+                            .bg(accent_gradient_alpha(0.18))
+                            .text_color(color(TEXT_PRIMARY))
+                    } else {
+                        this.border_color(color(BORDER))
+                            .text_color(color(TEXT_SECONDARY))
+                            .hover(|style| style.bg(color(BG_HOVER)))
+                    }
+                })
+                .child(label)
+        };
+        let section = |title: &'static str, hint: &'static str, options: Vec<AnyElement>| {
+            v_flex()
+                .gap_2()
+                .child(
+                    v_flex()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(color(TEXT_PRIMARY))
+                                .child(title),
+                        )
+                        .child(div().text_xs().text_color(color(TEXT_MUTED)).child(hint)),
+                )
+                .child(h_flex().flex_wrap().gap_2().children(options))
+        };
+
+        let widths: Vec<AnyElement> = [
+            (PageWidth::Normal, "Normal"),
+            (PageWidth::Wide, "Larga"),
+            (PageWidth::Full, "Toda a janela"),
+        ]
+        .into_iter()
+        .map(|(width, label)| {
+            option(
+                SharedString::from(format!("width-{label}")),
+                label.into(),
+                settings.width == width,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_settings(
+                    Settings {
+                        width,
+                        ..this.settings
+                    },
+                    cx,
+                )
+            }))
+            .into_any_element()
+        })
+        .collect();
+        let sizes: Vec<AnyElement> = TEXT_SIZES
+            .into_iter()
+            .map(|size| {
+                option(
+                    SharedString::from(format!("size-{size}")),
+                    format!("{size}px").into(),
+                    settings.text_size == size,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_settings(
+                        Settings {
+                            text_size: size,
+                            ..this.settings
+                        },
+                        cx,
+                    )
+                }))
+                .into_any_element()
+            })
+            .collect();
+        let fonts: Vec<AnyElement> = [
+            (TextFont::Inter, "Inter"),
+            (TextFont::System, "Fonte do sistema"),
+        ]
+        .into_iter()
+        .map(|(font, label)| {
+            option(
+                SharedString::from(format!("font-{label}")),
+                label.into(),
+                settings.font == font,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.set_settings(
+                    Settings {
+                        font,
+                        ..this.settings
+                    },
+                    cx,
+                )
+            }))
+            .into_any_element()
+        })
+        .collect();
+        let shortcut_rows: Vec<AnyElement> = shortcuts()
+            .into_iter()
+            .map(|(action, keys)| {
+                h_flex()
+                    .justify_between()
+                    .py_1()
+                    .text_sm()
+                    .border_b_1()
+                    .border_color(color(BORDER_SUBTLE))
+                    .child(div().text_color(color(TEXT_SECONDARY)).child(action))
+                    .child(crate::palette_view::kbd(keys))
+                    .into_any_element()
+            })
+            .collect();
+
+        div()
+            .id("settings-scroll")
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .overflow_y_scroll()
+            .child(
+                v_flex()
+                    .mx_auto()
+                    .w_full()
+                    .max_w(px(760.))
+                    .px_12()
+                    .pt_16()
+                    .pb_24()
+                    .gap_8()
+                    .child(
+                        v_flex()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_size(px(36.))
+                                    .line_height(px(44.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("Configurações"),
+                            )
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .h(px(3.))
+                                    .rounded_full()
+                                    .bg(accent_gradient()),
+                            ),
+                    )
+                    .child(section(
+                        "Largura da página",
+                        "Quanto da janela o texto ocupa",
+                        widths,
+                    ))
+                    .child(section(
+                        "Tamanho do texto",
+                        "Os títulos e o código acompanham",
+                        sizes,
+                    ))
+                    .child(section("Fonte do texto", "Usada nas páginas", fonts))
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(color(TEXT_PRIMARY))
+                                    .child("Atalhos"),
+                            )
+                            .child(v_flex().children(shortcut_rows)),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_round_trip_and_ignore_junk() {
+        let settings = Settings {
+            width: PageWidth::Wide,
+            text_size: 17,
+            font: TextFont::System,
+        };
+        assert_eq!(Settings::decode(&settings.encode()), settings);
+        assert_eq!(
+            Settings::decode("text_size=99\nlixo\nwidth=giant"),
+            Settings::default()
+        );
+        assert_eq!(Settings::decode(""), Settings::default());
+    }
+}

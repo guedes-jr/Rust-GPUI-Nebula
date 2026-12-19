@@ -62,6 +62,8 @@ com o hash do conteúdo como nome.
 | Selecionar o bloco / estender | Esc, ⇧↑ ⇧↓ | Esc, Shift+↑ Shift+↓ |
 | Selecionar todos os blocos | ⌘A duas vezes | Ctrl+A duas vezes |
 | Sair de um bloco de código | ⌘Enter | Ctrl+Enter |
+| Selecionar vários blocos | ⇧+clique | Shift+clique |
+| Configurações | ⌘, | Ctrl+, |
 | Nova página | ⌘N | Ctrl+N |
 | Mostrar/ocultar sidebar | ⌘\ | Ctrl+\ |
 | Voltar / avançar | ⌘[ / ⌘] | Alt+← / Alt+→ |

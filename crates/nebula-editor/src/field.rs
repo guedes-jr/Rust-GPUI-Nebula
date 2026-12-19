@@ -16,14 +16,23 @@ const MAX_ROWS: usize = 100_000;
 pub(crate) enum Field {
     Text(Entity<TextareaState>),
     Code(Entity<EditorState>),
+    /// Bloco que ainda não apareceu na tela: só o texto, sem campo (criar um
+    /// campo por bloco ao abrir deixava páginas longas lentas). Vira um campo
+    /// de verdade ao ser desenhado ou focado.
+    Pending {
+        text: String,
+        code: bool,
+    },
 }
 
-/// Roda `$body` com `$state` sendo o estado do campo, seja qual for o tipo.
+/// Roda `$body` com `$state` sendo o estado do campo; um campo pendente
+/// responde `$pending`.
 macro_rules! with_state {
-    ($field:expr, $state:ident => $body:expr) => {
+    ($field:expr, $state:ident => $body:expr, $pending:expr) => {
         match $field {
             Field::Text($state) => $body,
             Field::Code($state) => $body,
+            Field::Pending { .. } => $pending,
         }
     };
 }
@@ -67,20 +76,40 @@ impl Field {
         }
     }
 
+    /// Campo ainda não criado, para um bloco fora da tela.
+    pub(crate) fn pending(block: &Block) -> Self {
+        Field::Pending {
+            text: block.text.clone(),
+            code: block.kind == BlockKind::Code,
+        }
+    }
+
+    pub(crate) fn is_pending(&self) -> bool {
+        matches!(self, Field::Pending { .. })
+    }
+
     pub(crate) fn is_code(&self) -> bool {
-        matches!(self, Field::Code(_))
+        matches!(self, Field::Code(_) | Field::Pending { code: true, .. })
     }
 
     pub(crate) fn value(&self, cx: &App) -> SharedString {
-        with_state!(self, state => state.read(cx).value())
+        match self {
+            Field::Pending { text, .. } => text.clone().into(),
+            field => with_state!(field, state => state.read(cx).value(), unreachable!()),
+        }
     }
 
     pub(crate) fn cursor(&self, cx: &App) -> usize {
-        with_state!(self, state => state.read(cx).cursor())
+        with_state!(self, state => state.read(cx).cursor(), 0)
     }
 
     pub(crate) fn selected_range(&self, cx: &App) -> Range<usize> {
-        with_state!(self, state => state.read(cx).selected_range())
+        with_state!(self, state => state.read(cx).selected_range(), 0..0)
+    }
+
+    pub(crate) fn focus_handle(&self, cx: &App) -> Option<gpui_kit::FocusHandle> {
+        use gpui_kit::Focusable as _;
+        with_state!(self, state => Some(state.read(cx).focus_handle(cx)), None)
     }
 
     /// O cursor está na primeira (`direction < 0`) ou na última linha visual.
@@ -94,27 +123,31 @@ impl Field {
             } else {
                 row + 1 >= map.display_row_count()
             }
-        })
+        }, true)
     }
 
-    pub(crate) fn set_value(&self, text: String, window: &mut Window, cx: &mut App) {
-        with_state!(self, state => state.update(cx, |input, cx| input.set_value(text, window, cx)))
+    pub(crate) fn set_value(&mut self, text: String, window: &mut Window, cx: &mut App) {
+        if let Field::Pending { text: pending, .. } = self {
+            *pending = text;
+            return;
+        }
+        with_state!(self, state => state.update(cx, |input, cx| input.set_value(text, window, cx)), ())
     }
 
     pub(crate) fn set_placeholder(&self, text: &'static str, window: &mut Window, cx: &mut App) {
         with_state!(self, state => {
             state.update(cx, |input, cx| input.set_placeholder(text, window, cx))
-        })
+        }, ())
     }
 
     pub(crate) fn focus(&self, window: &mut Window, cx: &mut App) {
-        with_state!(self, state => state.update(cx, |input, cx| input.focus(window, cx)))
+        with_state!(self, state => state.update(cx, |input, cx| input.focus(window, cx)), ())
     }
 
     pub(crate) fn select(&self, range: Range<usize>, cx: &mut App) {
         with_state!(self, state => {
             state.update(cx, |input, cx| input.set_selections(vec![(range, false)], cx))
-        })
+        }, ())
     }
 
     /// Marcas inline; blocos de código não têm.
@@ -128,7 +161,7 @@ impl Field {
     pub(crate) fn decorations_len(&self, cx: &App) -> usize {
         match self {
             Field::Text(state) => state.read(cx).decorations().len(),
-            Field::Code(_) => 0,
+            Field::Code(_) | Field::Pending { .. } => 0,
         }
     }
 
@@ -142,12 +175,12 @@ impl Field {
     pub(crate) fn set_soft_wrap(&self, wrap: bool, window: &mut Window, cx: &mut App) {
         with_state!(self, state => {
             state.update(cx, |input, cx| input.set_soft_wrap(wrap, window, cx))
-        })
+        }, ())
     }
 
     /// Linhas visuais (com a quebra de linha), depois que o campo foi desenhado.
     pub(crate) fn display_rows(&self, cx: &App) -> usize {
-        with_state!(self, state => state.read(cx).display_map().display_row_count())
+        with_state!(self, state => state.read(cx).display_map().display_row_count(), 0)
     }
 
     /// Linhas do texto (pelo menos uma).

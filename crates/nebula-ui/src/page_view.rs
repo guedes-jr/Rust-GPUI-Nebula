@@ -39,33 +39,70 @@ impl Workspace {
         &self,
         id: PageId,
         _window: &mut Window,
-        cx: &mut Context<Self>,
+        _cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // O editor ocupa a área toda e rola sozinho: capa, título e rodapé são
+        // itens da lista dele (PageChrome), para a página ser uma rolagem só.
+        match self.editors.get(&id) {
+            Some(open) => div()
+                .id("page-area")
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .child(open.editor.clone())
+                .into_any_element(),
+            None => div().flex_1().into_any_element(),
+        }
+    }
+
+    /// Capa, ícone e título da página, no topo da lista do editor.
+    pub(crate) fn render_page_top(&self, id: PageId, cx: &mut Context<Self>) -> AnyElement {
         let Some(page) = self.tree.get(id) else {
-            return div().flex_1().into_any_element();
+            return div().into_any_element();
         };
+        let cover = self.render_cover(page, cx);
+        v_flex()
+            .w_full()
+            .children(cover)
+            .child(
+                div().w_full().flex().justify_center().child(
+                    div()
+                        .w_full()
+                        .max_w(px(self.settings.page_width()))
+                        .px_12()
+                        .pt_16()
+                        .pb_6()
+                        .child(self.page_header(page, cx)),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// Subpáginas e "Mencionada em", no fim da lista do editor.
+    pub(crate) fn render_page_bottom(&self, id: PageId, cx: &mut Context<Self>) -> AnyElement {
         let children: Vec<AnyElement> = self
             .tree
-            .children_of(Some(page.id))
+            .children_of(Some(id))
             .map(|child| child_page_card("child", child, cx))
             .collect();
-        let editor = self.editors.get(&id).map(|open| open.editor.clone());
-
         let backlinks: Vec<AnyElement> = self
             .backlinks(id)
             .into_iter()
             .filter_map(|source| self.tree.get(source))
             .map(|source| child_page_card("backlink", source, cx))
             .collect();
-
-        let cover = self.render_cover(page, cx);
-        let (scroll, column) = page_column("page-scroll");
-        scroll
-            .children(cover)
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
             .child(
-                column
-                    .child(self.page_header(page, cx))
-                    .children(editor)
+                v_flex()
+                    .w_full()
+                    .max_w(px(self.settings.page_width()))
+                    .px_12()
+                    .pt_6()
+                    .pb_24()
+                    .gap_6()
                     .child(page_list("Subpáginas", children))
                     .child(page_list("Mencionada em", backlinks)),
             )

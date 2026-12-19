@@ -172,6 +172,7 @@ impl Workspace {
             Command::OpenTrash => self.navigate(Route::Trash, window, cx),
             Command::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             Command::Import => self.import_markdown(window, cx),
+            Command::Settings => self.navigate(Route::Settings, window, cx),
             command => {
                 let Some(id) = self.active_page() else {
                     return;
@@ -577,6 +578,7 @@ fn command_icon(command: Command) -> impl IntoElement {
         }
         Command::CopyMarkdown => Icon::new(IconName::Copy),
         Command::Import => Icon::new(IconName::FolderOpen),
+        Command::Settings => Icon::new(IconName::Settings),
     };
     div().text_color(color(TEXT_MUTED)).child(icon.small())
 }

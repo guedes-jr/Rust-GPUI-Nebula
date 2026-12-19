@@ -37,7 +37,8 @@ actions!(
         CloseTab,
         NextTab,
         PreviousTab,
-        ToggleCommandPalette
+        ToggleCommandPalette,
+        OpenSettings
     ]
 );
 
@@ -88,6 +89,8 @@ pub struct Workspace {
     pub(crate) notice_reset: Option<Task<()>>,
     /// Seletor de ícone aberto na página atual.
     pub(crate) icon_picker: bool,
+    /// Largura da página, tamanho e fonte do texto.
+    pub(crate) settings: crate::settings::Settings,
     /// A última lista de páginas enviada aos editores (para `[[`).
     page_refs: Vec<PageRef>,
     _subscriptions: Vec<Subscription>,
@@ -131,6 +134,12 @@ impl Workspace {
         };
 
         let first = tree.roots().next().map(|page| Route::Page(page.id));
+        let settings = store
+            .setting(crate::settings::SETTINGS_KEY)
+            .ok()
+            .flatten()
+            .map(|text| crate::settings::Settings::decode(&text))
+            .unwrap_or_default();
         let recent: Vec<PageId> = store
             .setting(RECENT_SETTING)
             .ok()
@@ -176,6 +185,7 @@ impl Workspace {
             dirty_content: HashSet::new(),
             page_refs: Vec::new(),
             icon_picker: false,
+            settings,
             notice: None,
             notice_reset: None,
             _subscriptions: subscriptions,
@@ -284,6 +294,10 @@ impl Workspace {
         self.navigate(Route::Trash, window, cx);
     }
 
+    fn open_settings(&mut self, _: &OpenSettings, window: &mut Window, cx: &mut Context<Self>) {
+        self.navigate(Route::Settings, window, cx);
+    }
+
     /// Depois de uma mudança na árvore, tira as abas de páginas que sumiram.
     fn repair_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fallback = self.first_page();
@@ -326,9 +340,25 @@ impl Workspace {
     ) {
         let assets = self.assets.clone();
         let pages = self.current_page_refs();
+        let settings = self.settings;
+        // Topo e rodapé da página entram na lista do editor (uma rolagem só).
+        let workspace = cx.entity().downgrade();
+        let mut chrome = |part| {
+            cx.new(|_| crate::chrome::PageChrome {
+                workspace: workspace.clone(),
+                page: id,
+                part,
+            })
+        };
+        let top = chrome(crate::chrome::Part::Top);
+        let bottom = chrome(crate::chrome::Part::Bottom);
         let editor = cx.new(|cx| {
             let mut editor = PageEditor::new(doc, assets, window, cx);
             editor.set_pages(pages);
+            editor.set_chrome(Some(top.into()), Some(bottom.into()), cx);
+            editor.set_column_width(settings.page_width(), cx);
+            editor.set_text_size(settings.text_size as f32, cx);
+            editor.set_font_family(settings.font_family(), cx);
             editor
         });
         let subscription = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
@@ -647,7 +677,11 @@ impl Workspace {
         }
         for open in self.editors.values() {
             let refs = refs.clone();
-            open.editor.update(cx, |editor, _| editor.set_pages(refs));
+            open.editor.update(cx, |editor, cx| {
+                editor.set_pages(refs);
+                // Título, ícone, capa ou subpáginas podem ter mudado de altura.
+                editor.refresh_chrome(cx);
+            });
         }
         self.page_refs = refs;
     }
@@ -722,14 +756,16 @@ impl Workspace {
             .gap_1()
             .min_w_0()
             .text_sm()
-            .when(self.route() == Some(Route::Trash), |this| {
-                this.child(
-                    div()
-                        .px_1p5()
-                        .text_color(color(TEXT_PRIMARY))
-                        .child("Lixeira"),
-                )
-            })
+            .when_some(
+                match self.route() {
+                    Some(Route::Trash) => Some("Lixeira"),
+                    Some(Route::Settings) => Some("Configurações"),
+                    _ => None,
+                },
+                |this, label| {
+                    this.child(div().px_1p5().text_color(color(TEXT_PRIMARY)).child(label))
+                },
+            )
             .children(path.iter().enumerate().flat_map(|(index, page)| {
                 let is_last = index == last;
                 let separator = (index > 0).then(|| {
@@ -887,6 +923,7 @@ impl Render for Workspace {
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
             .on_action(cx.listener(Self::open_trash))
+            .on_action(cx.listener(Self::open_settings))
             .on_action(cx.listener(Self::new_tab))
             .on_action(cx.listener(Self::close_active_tab))
             .on_action(cx.listener(Self::next_tab))
@@ -909,6 +946,9 @@ impl Render for Workspace {
                             .child(self.render_tab_bar(cx))
                             .child(match self.route() {
                                 Some(Route::Trash) => self.render_trash(cx).into_any_element(),
+                                Some(Route::Settings) => {
+                                    self.render_settings(cx).into_any_element()
+                                }
                                 Some(Route::Page(id)) => {
                                     self.render_page(id, window, cx).into_any_element()
                                 }
@@ -1816,5 +1856,49 @@ mod tests {
         let after = workspace.read_with(cx, |this, cx| this.page_blocks(imported, cx).len());
         assert_eq!(after, before);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[gpui_kit::test]
+    async fn settings_apply_to_open_pages_and_persist(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let home = workspace.read_with(cx, |this, _| this.tree.roots().next().unwrap().id);
+        let height = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.find(("block", 1usize)).bounds().size.height
+            })
+            .unwrap()
+        };
+        let before = height(cx);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.navigate(Route::Settings, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("size-18", cx);
+            window.click("width-Larga", cx);
+        })
+        .unwrap();
+        let settings = workspace.read_with(cx, |this, _| this.settings);
+        assert_eq!(settings.text_size, 18);
+        assert_eq!(settings.width, crate::settings::PageWidth::Wide);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(home, window, cx)
+        });
+        let after = height(cx);
+        assert!(
+            after > before,
+            "o título cresce com o texto: {before:?} → {after:?}"
+        );
+        let stored = workspace.read_with(cx, |this, _| {
+            this.store
+                .setting(crate::settings::SETTINGS_KEY)
+                .unwrap()
+                .unwrap()
+        });
+        assert!(
+            stored.contains("text_size=18") && stored.contains("width=wide"),
+            "{stored}"
+        );
     }
 }

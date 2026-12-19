@@ -146,6 +146,18 @@ impl Workspace {
                         })),
                     )
                     .child(
+                        action_row(
+                            "open-settings",
+                            IconName::Settings,
+                            "Configurações",
+                            None,
+                            self.route() == Some(Route::Settings),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.navigate(Route::Settings, window, cx)
+                        })),
+                    )
+                    .child(
                         div()
                             .px_2()
                             .pt_1()

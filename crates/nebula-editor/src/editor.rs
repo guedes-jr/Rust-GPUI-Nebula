@@ -11,9 +11,9 @@ use std::{
 };
 
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
-    FontWeight, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
-    Subscription, Task, TestSupportExt as _, Window,
+    AnyElement, AnyView, App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, FontWeight, IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement,
+    Pixels, Render, SharedString, Styled, Subscription, Task, TestSupportExt as _, Window,
     component::{
         Icon, IconName, Sizable, h_flex,
         input::{
@@ -23,7 +23,7 @@ use gpui_kit::{
         },
         v_flex,
     },
-    div,
+    div, list,
     prelude::*,
     px,
 };
@@ -43,6 +43,9 @@ use crate::{
     format::{self, EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike},
     slash::{self, SlashItem},
 };
+
+/// Largura padrão da coluna de texto.
+pub const DEFAULT_COLUMN_WIDTH: f32 = 760.;
 
 /// Linhas que um bloco de código mostra recolhido.
 const CODE_COLLAPSED_LINES: usize = 20;
@@ -109,7 +112,8 @@ struct Row {
     /// Linhas visuais na última vez que o editor desenhou (código muda de
     /// altura quando elas mudam).
     drawn_rows: usize,
-    _subscriptions: [Subscription; 2],
+    /// Só depois que o campo existe (ao aparecer na tela ou ser focado).
+    _subscriptions: Option<[Subscription; 2]>,
 }
 
 /// Edição do link de um trecho, no campo da barra de formatação.
@@ -151,6 +155,21 @@ pub struct PageEditor {
     lightbox: Option<PathBuf>,
     /// Páginas que `[[` oferece.
     pages: Vec<PageRef>,
+    /// A página como lista virtualizada: o cabeçalho, os blocos e o rodapé. Só
+    /// os itens visíveis são montados.
+    list_state: ListState,
+    /// Capa, ícone e título (do workspace), antes dos blocos.
+    header: Option<AnyView>,
+    /// Subpáginas e "Mencionada em", depois dos blocos.
+    footer: Option<AnyView>,
+    /// Largura máxima da coluna de texto.
+    column_width: Pixels,
+    /// Numeração das listas, calculada uma vez por frame.
+    numbers: Vec<Option<u32>>,
+    /// Escala do texto (1 = 15px no texto corrido).
+    text_scale: f32,
+    /// Fonte do texto corrido (o código continua monoespaçado).
+    font_family: SharedString,
     link_menu: Option<LinkMenu>,
 }
 
@@ -179,6 +198,13 @@ impl PageEditor {
             lightbox: None,
             pages: Vec::new(),
             link_menu: None,
+            list_state: ListState::new(2, ListAlignment::Top, px(800.)),
+            header: None,
+            footer: None,
+            column_width: px(DEFAULT_COLUMN_WIDTH),
+            numbers: Vec::new(),
+            text_scale: 1.,
+            font_family: nebula_theme::UI_FONT.into(),
             rows: Vec::new(),
             focused: None,
             slash: None,
@@ -238,6 +264,8 @@ impl PageEditor {
     /// Refaz as linhas a partir do documento, reaproveitando os campos dos
     /// blocos que continuam.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let old_ids: Vec<BlockId> = self.rows.iter().map(|row| row.block.id).collect();
+        let mut changed: Vec<BlockId> = Vec::new();
         let mut old: HashMap<BlockId, Row> =
             self.rows.drain(..).map(|row| (row.block.id, row)).collect();
         let blocks = self.doc.blocks();
@@ -249,6 +277,9 @@ impl PageEditor {
                 .filter(|row| row.input.is_code() == (block.kind == BlockKind::Code));
             let row = match reusable {
                 Some(mut row) => {
+                    if row.block != block {
+                        changed.push(block.id);
+                    }
                     if row.input.value(cx).as_ref() != block.text {
                         row.input.set_value(block.text.clone(), window, cx);
                     }
@@ -275,33 +306,164 @@ impl PageEditor {
         if self.focused.is_some_and(|id| self.row(id).is_none()) {
             self.focused = None;
         }
+        self.update_list(&old_ids, &changed, cx);
         cx.notify();
     }
 
-    fn make_row(block: Block, window: &mut Window, cx: &mut Context<Self>) -> Row {
-        let input = Field::new(&block, placeholder(block.kind, false), window, cx);
+    /// Conta à lista o que mudou: só o trecho entre o começo e o fim iguais é
+    /// trocado, e blocos alterados são medidos de novo (a rolagem fica onde está).
+    fn update_list(&mut self, old_ids: &[BlockId], changed: &[BlockId], cx: &App) {
+        let new_ids: Vec<BlockId> = self.rows.iter().map(|row| row.block.id).collect();
+        let prefix = old_ids
+            .iter()
+            .zip(&new_ids)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let suffix = old_ids[prefix..]
+            .iter()
+            .rev()
+            .zip(new_ids[prefix..].iter().rev())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let old_range = prefix..old_ids.len() - suffix;
+        let new_range = prefix..new_ids.len() - suffix;
+        if !old_range.is_empty() || !new_range.is_empty() {
+            // O item 0 é o cabeçalho.
+            let handles: Vec<Option<gpui_kit::FocusHandle>> = self.rows[new_range.clone()]
+                .iter()
+                .map(|row| row.input.focus_handle(cx))
+                .collect();
+            self.list_state
+                .splice_focusable(old_range.start + 1..old_range.end + 1, handles);
+        }
+        for id in changed {
+            if let Some(index) = self.row_index(*id) {
+                self.list_state.remeasure_items(index + 1..index + 2);
+            }
+        }
+    }
+
+    /// Capa/título e rodapé da página, desenhados por quem hospeda o editor.
+    pub fn set_chrome(
+        &mut self,
+        header: Option<AnyView>,
+        footer: Option<AnyView>,
+        cx: &mut Context<Self>,
+    ) {
+        self.header = header;
+        self.footer = footer;
+        self.list_state.remeasure_items(0..1);
+        let last = self.rows.len() + 1;
+        self.list_state.remeasure_items(last..last + 1);
+        cx.notify();
+    }
+
+    /// O topo ou o rodapé mudaram de altura (capa nova, subpáginas…).
+    pub fn refresh_chrome(&mut self, cx: &mut Context<Self>) {
+        self.list_state.remeasure_items(0..1);
+        let last = self.rows.len() + 1;
+        self.list_state.remeasure_items(last..last + 1);
+        cx.notify();
+    }
+
+    /// Tamanho do texto corrido, em px; títulos e código acompanham.
+    pub fn set_text_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let scale = size / 15.;
+        if (scale - self.text_scale).abs() > f32::EPSILON {
+            self.text_scale = scale;
+            self.list_state.remeasure();
+            cx.notify();
+        }
+    }
+
+    pub fn set_font_family(&mut self, family: &'static str, cx: &mut Context<Self>) {
+        if self.font_family.as_ref() != family {
+            self.font_family = family.into();
+            self.list_state.remeasure();
+            cx.notify();
+        }
+    }
+
+    fn text_style(&self, kind: BlockKind) -> TextStyle {
+        TextStyle::of(kind).scaled(self.text_scale)
+    }
+
+    /// Largura máxima da coluna de texto.
+    pub fn set_column_width(&mut self, width: f32, cx: &mut Context<Self>) {
+        self.column_width = px(width);
+        self.list_state.remeasure();
+        cx.notify();
+    }
+
+    /// Um item da lista: cabeçalho, bloco ou rodapé.
+    fn render_item(
+        &mut self,
+        ix: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let count = self.rows.len();
+        if ix == 0 || ix > count {
+            let view = if ix == 0 { &self.header } else { &self.footer };
+            return match view {
+                Some(view) => view.clone().into_any_element(),
+                None => div()
+                    .h(px(if ix == 0 { 24. } else { 96. }))
+                    .into_any_element(),
+            };
+        }
+        let index = ix - 1;
+        self.materialize(index, window, cx);
+        let number = self.numbers.get(index).copied().flatten();
+        let frame = self.render_frame(index, number, cx);
+        div()
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(div().w_full().max_w(self.column_width).px_12().child(frame))
+            .into_any_element()
+    }
+
+    fn make_row(block: Block, _: &mut Window, _: &mut Context<Self>) -> Row {
+        Row {
+            input: Field::pending(&block),
+            block,
+            drawn_rows: 0,
+            _subscriptions: None,
+        }
+    }
+
+    /// Cria o campo do bloco `index`, se ainda não existir.
+    fn materialize(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get(index) else {
+            return;
+        };
+        if !row.input.is_pending() {
+            return;
+        }
+        let block = row.block.clone();
+        let focused = self.focused == Some(block.id);
+        let input = Field::new(&block, placeholder(block.kind, focused), window, cx);
         let id = block.id;
         // O campo avisa as edições e, ao notificar, que a seleção ou o cursor mudaram.
         let subscriptions = match &input {
-            Field::Text(state) => [
+            Field::Text(state) => Some([
                 cx.subscribe_in(state, window, move |this, _, event, window, cx| {
                     this.on_input_event(id, event, window, cx)
                 }),
                 cx.observe(state, move |this, _, cx| this.selection_changed(id, cx)),
-            ],
-            Field::Code(state) => [
+            ]),
+            Field::Code(state) => Some([
                 cx.subscribe_in(state, window, move |this, _, event, window, cx| {
                     this.on_input_event(id, event, window, cx)
                 }),
                 cx.observe(state, move |this, _, cx| this.selection_changed(id, cx)),
-            ],
+            ]),
+            Field::Pending { .. } => None,
         };
-        Row {
-            block,
-            input,
-            drawn_rows: 0,
-            _subscriptions: subscriptions,
-        }
+        let row = &mut self.rows[index];
+        row.input = input;
+        row._subscriptions = subscriptions;
     }
 
     fn on_input_event(
@@ -455,6 +617,7 @@ impl PageEditor {
         if self.doc.set_text(id, &value).is_ok() {
             self.rows[index].block.text = value;
             self.refresh_spans(id, cx);
+            self.list_state.remeasure_items(index + 1..index + 2);
             self.changed(cx);
         }
     }
@@ -910,6 +1073,16 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Com o foco no próprio editor (depois de arrastar um bloco, por
+        // exemplo), ⌘Z ainda desfaz. Num campo, quem desfaz é a ação Undo.
+        if self.block_selection.is_none() && self.focus_handle.is_focused(window) {
+            let keystroke = &event.keystroke;
+            if keystroke.key == "z" && keystroke.modifiers.secondary(cx) {
+                cx.stop_propagation();
+                self.undo_or_redo(keystroke.modifiers.shift, window, cx);
+            }
+            return;
+        }
         let Some((anchor, head)) = self.block_selection else {
             return;
         };
@@ -1064,7 +1237,9 @@ impl PageEditor {
             }
         }
         self.selection = None;
-        if let Some(row) = self.row(edit.block) {
+        if let Some(index) = self.row_index(edit.block) {
+            self.materialize(index, window, cx);
+            let row = &self.rows[index];
             let range = edit.range.clone();
             row.input.focus(window, cx);
             row.input.select(range.end..range.end, cx);
@@ -1186,9 +1361,12 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(row) = self.row(id) else {
+        let Some(index) = self.row_index(id) else {
             return;
         };
+        self.materialize(index, window, cx);
+        self.list_state.scroll_to_reveal_item(index + 1);
+        let row = &self.rows[index];
         let len = row.block.text.len();
         let offset = offset.unwrap_or(len).min(len);
         row.input.focus(window, cx);
@@ -1543,7 +1721,7 @@ impl PageEditor {
     ) -> AnyElement {
         let block = &self.rows[index].block;
         let id = block.id;
-        let style = TextStyle::of(block.kind);
+        let style = self.text_style(block.kind);
         let top = if block.kind == BlockKind::Divider {
             px(12. - 10.)
         } else {
@@ -1628,6 +1806,24 @@ impl PageEditor {
             .w_full()
             .ml(px(-HANDLE_GUTTER))
             .pl(px(HANDLE_GUTTER))
+            // ⇧+clique noutro bloco seleciona do bloco atual até ele.
+            .capture_any_mouse_down(cx.listener(
+                move |this, event: &gpui_kit::MouseDownEvent, window, cx| {
+                    if event.button != gpui_kit::MouseButton::Left || !event.modifiers.shift {
+                        return;
+                    }
+                    let anchor = match this.block_selection {
+                        Some((anchor, _)) => Some(anchor),
+                        None => this.focused.and_then(|id| this.row_index(id)),
+                    };
+                    if let Some(anchor) = anchor
+                        && (anchor != index || this.block_selection.is_some())
+                    {
+                        cx.stop_propagation();
+                        this.select_blocks(anchor, index, window, cx);
+                    }
+                },
+            ))
             .when(self.is_block_selected(index), |this| {
                 this.child(
                     div()
@@ -1690,7 +1886,7 @@ impl PageEditor {
                 .into_any_element();
         }
 
-        let style = TextStyle::of(block.kind);
+        let style = self.text_style(block.kind);
         // Menus abrem logo abaixo da primeira linha do bloco.
         let row_height = style.line_height + style.space_above;
         // XSmall é o menor padding interno do campo (4px dos lados, 0 em cima e
@@ -1730,6 +1926,13 @@ impl PageEditor {
                     .text_color(color(TEXT_PRIMARY))
                     .into_any_element()
             }
+            // Não acontece (o campo é criado antes de desenhar), mas o texto
+            // aparece mesmo assim.
+            Field::Pending { text, .. } => div()
+                .text_size(px(style.size))
+                .line_height(px(style.line_height))
+                .child(text.clone())
+                .into_any_element(),
         };
 
         let marker: Option<AnyElement> = match block.kind {
@@ -2332,9 +2535,9 @@ impl Render for PageEditor {
             })
             .collect();
 
-        let rows: Vec<AnyElement> = (0..self.rows.len())
-            .map(|index| self.render_frame(index, numbers[index], cx))
-            .collect();
+        self.numbers = numbers;
+        let render_item =
+            cx.processor(|this, ix: usize, window, cx| this.render_item(ix, window, cx));
 
         v_flex()
             .id("page-editor")
@@ -2363,7 +2566,8 @@ impl Render for PageEditor {
             }))
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_selection_key))
-            .w_full()
+            .size_full()
+            .font_family(self.font_family.clone())
             .on_action(
                 cx.listener(|this, _: &ToggleBold, _, cx| this.toggle_format(Mark::Bold, cx)),
             )
@@ -2383,7 +2587,7 @@ impl Render for PageEditor {
             .capture_action(
                 cx.listener(|this, _: &Redo, window, cx| this.undo_or_redo(true, window, cx)),
             )
-            .children(rows)
+            .child(list(self.list_state.clone(), render_item).size_full())
             .children(lightbox)
     }
 }
@@ -2413,6 +2617,15 @@ struct TextStyle {
 }
 
 impl TextStyle {
+    fn scaled(self, scale: f32) -> Self {
+        Self {
+            size: (self.size * scale).round(),
+            line_height: (self.line_height * scale).round(),
+            space_above: (self.space_above * scale).round(),
+            ..self
+        }
+    }
+
     fn of(kind: BlockKind) -> Self {
         let body = Self {
             size: 15.,
@@ -3138,6 +3351,42 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    async fn shift_click_selects_a_range_of_blocks(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "um"),
+            (BlockKind::Paragraph, 0, "dois"),
+            (BlockKind::Paragraph, 0, "três"),
+            (BlockKind::Paragraph, 0, "quatro"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        let shift = gpui_kit::Modifiers {
+            shift: true,
+            ..Default::default()
+        };
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click_with_modifiers(("block", 2usize), shift, cx);
+        })
+        .unwrap();
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selected_rows()),
+            Some(0..=2)
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click_with_modifiers(("block", 3usize), shift, cx);
+        })
+        .unwrap();
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selected_rows()),
+            Some(0..=3),
+            "estende"
+        );
+        type_keys(cx, window, &["[backspace]"]);
+        assert_eq!(blocks(cx, &editor), [p("")]);
+    }
+
+    #[gpui_kit::test]
     async fn shift_arrows_at_the_edge_start_a_block_selection(cx: &mut TestAppContext) {
         let doc = PageDoc::with_blocks(&[
             (BlockKind::Bullet, 0, "a"),
@@ -3276,5 +3525,40 @@ pub(crate) mod tests {
         let open = height(cx);
         assert!(open > px(40. * CODE_LINE_HEIGHT), "{open:?}");
         assert!(editor.read_with(cx, |editor, _| !editor.expanded_code.is_empty()));
+    }
+}
+
+#[cfg(test)]
+mod perf {
+    use super::tests::*;
+    use super::*;
+    use gpui_kit::{TestAppContext, test::TestWindowExt as _};
+    use std::time::Instant;
+
+    fn long_doc(blocks: usize) -> PageDoc {
+        let mut markdown = String::new();
+        for n in 0..blocks / 10 {
+            markdown.push_str(&format!(
+                "## Seção {n}\nParágrafo com **negrito** e `código` número {n}, longo o bastante para quebrar em mais de uma linha quando a janela é estreita.\n- item a\n- item b\n  - sub item\n1. passo\n- [ ] tarefa\n> citação\n```rust\nfn f{n}() {{ println!(\"{n}\"); }}\n```\nFim da seção.\n"
+            ));
+        }
+        PageDoc::from_parsed(&nebula_model::markdown::parse_markdown(&markdown))
+    }
+
+    #[gpui_kit::test]
+    #[ignore = "medição: cargo test -p nebula-editor --release perf -- --ignored --nocapture"]
+    async fn open_time_for_long_pages(cx: &mut TestAppContext) {
+        for blocks in [200, 2000] {
+            let doc = long_doc(blocks);
+            let count = doc.len();
+            let start = Instant::now();
+            let (window, _editor) = open(cx, doc);
+            let opened = start.elapsed();
+            let start = Instant::now();
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            let frame = start.elapsed();
+            eprintln!("MEDIÇÃO {count} blocos: abrir {opened:?}, um frame {frame:?}");
+        }
     }
 }

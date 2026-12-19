@@ -7,8 +7,8 @@ use gpui_kit::{
 use nebula_editor::{EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike};
 use nebula_storage::{AssetLibrary, Store};
 use nebula_ui::{
-    ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenTrash, PreviousTab,
-    ToggleCommandPalette, ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
+    ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenSettings, OpenTrash,
+    PreviousTab, ToggleCommandPalette, ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
 };
 
 actions!(nebula, [Quit]);
@@ -40,6 +40,7 @@ fn bind_keys(cx: &mut App) {
         KeyBinding::new(keys::GO_FORWARD, GoForward, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::PALETTE, ToggleCommandPalette, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::NEW_TAB, NewTab, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(keys::SETTINGS, OpenSettings, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::CLOSE_TAB, CloseTab, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(WORKSPACE_CONTEXT)),
@@ -78,6 +79,7 @@ mod keys {
     pub const CODE: &str = "cmd-e";
     pub const STRIKE: &str = "cmd-shift-x";
     pub const NEW_TAB: &str = "cmd-t";
+    pub const SETTINGS: &str = "cmd-,";
     pub const CLOSE_TAB: &str = "cmd-w";
     pub const NEXT_TAB: &str = "cmd-shift-]";
     pub const PREVIOUS_TAB: &str = "cmd-shift-[";
@@ -99,6 +101,7 @@ mod keys {
     pub const CODE: &str = "ctrl-e";
     pub const STRIKE: &str = "ctrl-shift-x";
     pub const NEW_TAB: &str = "ctrl-t";
+    pub const SETTINGS: &str = "ctrl-,";
     pub const CLOSE_TAB: &str = "ctrl-w";
     pub const NEXT_TAB: &str = "ctrl-pagedown";
     pub const PREVIOUS_TAB: &str = "ctrl-pageup";
@@ -111,6 +114,8 @@ fn set_menus(cx: &mut App) {
     cx.set_menus([
         Menu::new("Nebula").items([
             MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Configurações…", OpenSettings),
             MenuItem::separator(),
             MenuItem::action("Sair do Nebula", Quit),
         ]),

@@ -5,10 +5,12 @@
 //! [`nebula_storage::Store`] com autosave.
 
 pub mod assets;
+mod chrome;
 mod cover;
 mod page_view;
 mod palette;
 mod palette_view;
+mod settings;
 mod sidebar;
 mod tab_bar;
 mod tabs;
@@ -17,8 +19,8 @@ mod workspace;
 
 pub use assets::Assets;
 pub use workspace::{
-    ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenTrash, PreviousTab,
-    ToggleCommandPalette, ToggleSidebar, Workspace,
+    ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenSettings, OpenTrash,
+    PreviousTab, ToggleCommandPalette, ToggleSidebar, Workspace,
 };
 
 /// Contexto de teclado da view raiz, para os atalhos em `nebula-app`.

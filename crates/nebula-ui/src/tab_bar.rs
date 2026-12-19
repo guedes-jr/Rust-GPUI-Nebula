@@ -42,6 +42,7 @@ impl Workspace {
     fn route_label(&self, route: Option<Route>) -> (Option<SharedString>, SharedString) {
         match route {
             Some(Route::Trash) => (None, "Lixeira".into()),
+            Some(Route::Settings) => (None, "Configurações".into()),
             Some(Route::Page(id)) => match self.tree.get(id) {
                 Some(page) => (
                     page.icon.clone().map(SharedString::from),

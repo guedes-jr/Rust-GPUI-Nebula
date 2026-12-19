@@ -27,10 +27,11 @@ pub(crate) enum Command {
     ExportPdf,
     CopyMarkdown,
     Import,
+    Settings,
 }
 
 impl Command {
-    pub(crate) const ALL: [Command; 12] = [
+    pub(crate) const ALL: [Command; 13] = [
         Command::NewPage,
         Command::NewTab,
         Command::CloseTab,
@@ -43,6 +44,7 @@ impl Command {
         Command::ExportPdf,
         Command::CopyMarkdown,
         Command::Import,
+        Command::Settings,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -59,6 +61,7 @@ impl Command {
             Command::ExportPdf => "Exportar página como PDF…",
             Command::CopyMarkdown => "Copiar página como Markdown",
             Command::Import => "Importar Markdown ou export do Notion…",
+            Command::Settings => "Configurações",
         }
     }
 
@@ -77,6 +80,7 @@ impl Command {
             Command::ExportPdf => "imprimir salvar arquivo",
             Command::CopyMarkdown => "clipboard area de transferencia md",
             Command::Import => "abrir arquivo pasta notion md",
+            Command::Settings => "preferencias opcoes fonte largura tamanho atalhos",
         }
     }
 
@@ -124,7 +128,8 @@ impl Command {
             | Command::ExportHtml
             | Command::ExportPdf
             | Command::CopyMarkdown
-            | Command::Import => "",
+            | Command::Import
+            | Command::Settings => "",
             Command::ToggleSidebar => {
                 if mac {
                     "⌘\\"

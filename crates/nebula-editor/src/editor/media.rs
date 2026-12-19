@@ -579,6 +579,9 @@ mod tests {
             (file.file_name.as_str(), file.file_size),
             ("manual.pdf", 17)
         );
+        // A imagem ocupa a largura toda: o anexo fica abaixo da janela, e a
+        // lista só monta o que está visível. Rola até ele.
+        editor.update(cx, |editor, _| editor.list_state.scroll_to_reveal_item(3));
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find(("file-open", 2usize)).is_some());

@@ -135,9 +135,9 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Copiar página como Markdown.
 
 ### Fase 7 — Polimento e distribuição (≈1–2 semanas)
-- [ ] Performance: virtualização de blocos em páginas longas, meta de abertura < 300 ms e
-      digitação < 8 ms por frame.
-- [ ] Configurações: fonte, largura da página, atalhos.
+- [x] Performance: virtualização de blocos em páginas longas, meta de abertura < 300 ms e
+      digitação < 8 ms por frame. *(2000 blocos: abre em ~70 ms, ~0,8 ms por frame)*
+- [x] Configurações: fonte, largura da página, atalhos. *(atalhos listados; editar atalhos fica para depois)*
 - [ ] Builds `.dmg` (macOS, com assinatura e notarização) e `AppImage`/`.deb` (Linux).
 - [ ] Auto-update (fase opcional).
 

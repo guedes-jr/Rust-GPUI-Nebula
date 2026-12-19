@@ -10,13 +10,14 @@ use nebula_model::{PageId, PageTree, Uuid};
 pub(crate) enum Route {
     Page(PageId),
     Trash,
+    Settings,
 }
 
 impl Route {
     /// A rota existe e está visível em `tree`.
     pub(crate) fn is_valid(self, tree: &PageTree) -> bool {
         match self {
-            Route::Trash => true,
+            Route::Trash | Route::Settings => true,
             Route::Page(id) => tree.get(id).is_some() && !tree.is_hidden(id),
         }
     }
@@ -25,12 +26,14 @@ impl Route {
         match self {
             Route::Page(id) => format!("page:{id}"),
             Route::Trash => "trash".into(),
+            Route::Settings => "settings".into(),
         }
     }
 
     fn decode(text: &str) -> Option<Self> {
         match text {
             "trash" => Some(Route::Trash),
+            "settings" => Some(Route::Settings),
             _ => {
                 let id = text.strip_prefix("page:")?;
                 Uuid::parse_str(id)
