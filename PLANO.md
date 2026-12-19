@@ -131,7 +131,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 
 ### Fase 6 — Import/Export (≈1 semana)
 - [x] Exportar página/árvore para **Markdown + pasta de imagens**, **HTML estático** e **PDF**. *(PDF pelo diálogo de impressão do navegador)*
-- [x] Importar Markdown (arquivo ou pasta) e o **export do Notion** (Markdown/CSV). *(tabelas CSV ficam de fora, com aviso)*
+- [x] Importar Markdown (arquivo ou pasta) e o **export do Notion** (Markdown/CSV; cada CSV vira uma página com tabela).
 - [x] Copiar página como Markdown.
 
 ### Fase 7 — Polimento e distribuição (≈1–2 semanas)
@@ -178,7 +178,7 @@ Fases 0 a 7 concluídas (o bloco toggle e o nome de arquivo em código ficaram
 para depois). Próximos:
 
 1. Repositório remoto, para a CI e o release rodarem (e testar o build de Linux).
-2. Pendências menores: tabelas, miniaturas, seleção arrastando o mouse, editar
-   atalhos, auto-update. *(toggle, nome de arquivo, alinhamento de imagem e
-   limpeza de assets sem uso já feitos)*
+2. Pendências menores: miniaturas, seleção arrastando o mouse, editar atalhos,
+   auto-update. *(toggle, nome de arquivo, alinhamento de imagem, limpeza de
+   assets sem uso e tabelas já feitos)*
 3. Fase 8 (compartilhamento e cloud), quando alinharmos.

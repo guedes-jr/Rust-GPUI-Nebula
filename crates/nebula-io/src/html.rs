@@ -171,6 +171,27 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
                 escape(&links.asset(&block.asset)),
                 escape(&block.file_name)
             ),
+            BlockKind::Table => {
+                let row = |cells: &[String], tag: &str| {
+                    let cells: String = cells
+                        .iter()
+                        .map(|cell| format!("<{tag}>{}</{tag}>", escape(cell)))
+                        .collect();
+                    format!("<tr>{cells}</tr>")
+                };
+                let head = block
+                    .cells
+                    .first()
+                    .map(|cells| row(cells, "th"))
+                    .unwrap_or_default();
+                let body: String = block
+                    .cells
+                    .iter()
+                    .skip(1)
+                    .map(|cells| row(cells, "td"))
+                    .collect();
+                format!("<table><thead>{head}</thead><tbody>{body}</tbody></table>")
+            }
             BlockKind::Toggle => {
                 toggles.push(block.indent);
                 format!(
@@ -231,6 +252,9 @@ ul.tasks { list-style: none; padding-left: 1.2em; }
 figure.image { margin: 1em auto; }
 figure.image img { width: 100%; border-radius: 6px; }
 figure.image figcaption { font-size: 13px; color: #6b6b78; margin-top: 4px; }
+table { border-collapse: collapse; margin: 1em 0; font-size: 14px; width: 100%; }
+th, td { border: 1px solid #e4e4ea; padding: 6px 10px; text-align: left; vertical-align: top; }
+th { background: #fafafc; font-weight: 600; }
 details.toggle { margin: .4em 0; }
 details.toggle summary { cursor: pointer; }
 .toggle-body { padding-left: 1.4em; }
@@ -358,6 +382,15 @@ mod tests {
         assert!(
             out.contains("<a class=\"page-link\" href=\"outra.html\">Guia</a>"),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn tables_become_html_tables() {
+        let out = html("| a | b |\n| --- | --- |\n| 1 | <2> |");
+        assert_eq!(
+            out,
+            "<table><thead><tr><th>a</th><th>b</th></tr></thead><tbody><tr><td>1</td><td>&lt;2&gt;</td></tr></tbody></table>\n"
         );
     }
 

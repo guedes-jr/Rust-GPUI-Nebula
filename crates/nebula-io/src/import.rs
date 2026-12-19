@@ -7,8 +7,8 @@
 //!   que o Notion exporta); outras pastas viram páginas com as de dentro.
 //! - Imagens e anexos com caminho relativo vão para a biblioteca de assets.
 //! - Links para outros `.md` importados viram links entre páginas.
-//! - `<aside>` do Notion vira destaque. Tabelas (CSV) ficam de fora e entram em
-//!   `skipped`.
+//! - `<aside>` do Notion vira destaque. Tabelas do Notion (CSV) viram páginas
+//!   com um bloco de tabela.
 
 use std::{
     collections::HashMap,
@@ -37,8 +37,6 @@ pub struct ImportedPage {
 pub struct Imported {
     /// Mães antes das filhas.
     pub pages: Vec<ImportedPage>,
-    /// Arquivos que não deu para importar (tabelas, formatos desconhecidos).
-    pub skipped: Vec<String>,
 }
 
 struct Node {
@@ -60,6 +58,48 @@ pub fn notion_title(name: &str) -> String {
     name.to_string()
 }
 
+fn is_csv(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
+}
+
+/// Lê CSV (vírgulas, aspas duplas, quebras de linha dentro de aspas).
+pub fn parse_csv(text: &str) -> Vec<Vec<String>> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut rows = Vec::new();
+    let mut row = Vec::new();
+    let mut cell = String::new();
+    let mut quoted = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, quoted) {
+            ('"', true) if chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            ('"', true) => quoted = false,
+            ('"', false) if cell.is_empty() => quoted = true,
+            (',', false) => row.push(std::mem::take(&mut cell)),
+            ('\r', false) => {}
+            ('\n', false) => {
+                row.push(std::mem::take(&mut cell));
+                if row.iter().any(|cell| !cell.is_empty()) {
+                    rows.push(std::mem::take(&mut row));
+                } else {
+                    row.clear();
+                }
+            }
+            (other, _) => cell.push(other),
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows
+}
+
 fn is_markdown(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
@@ -73,7 +113,7 @@ fn stem(path: &Path) -> String {
 }
 
 /// Lê a pasta em nós de página.
-fn read_dir(dir: &Path, skipped: &mut Vec<String>) -> Result<Vec<Node>> {
+fn read_dir(dir: &Path) -> Result<Vec<Node>> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("lendo {}", dir.display()))?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -91,7 +131,7 @@ fn read_dir(dir: &Path, skipped: &mut Vec<String>) -> Result<Vec<Node>> {
         // A pasta de mesmo nome guarda as subpáginas (padrão do Notion).
         let folder = file.with_extension("");
         let children = if folder.is_dir() {
-            read_dir(&folder, skipped)?
+            read_dir(&folder)?
         } else {
             Vec::new()
         };
@@ -105,7 +145,7 @@ fn read_dir(dir: &Path, skipped: &mut Vec<String>) -> Result<Vec<Node>> {
         if path.is_dir() {
             let has_page = files.iter().any(|file| file.with_extension("") == *path);
             if !has_page {
-                let children = read_dir(path, skipped)?;
+                let children = read_dir(path)?;
                 if !children.is_empty() {
                     nodes.push(Node {
                         title: notion_title(
@@ -116,17 +156,20 @@ fn read_dir(dir: &Path, skipped: &mut Vec<String>) -> Result<Vec<Node>> {
                     });
                 }
             }
-        } else if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("csv"))
-        {
-            skipped.push(
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned(),
-            );
+        } else if is_csv(path) {
+            // Notion exporta "Tabela.csv" e "Tabela_all.csv"; fica a completa.
+            let name = stem(path);
+            let has_full = entries
+                .iter()
+                .any(|other| stem(other) == format!("{name}_all"));
+            if has_full {
+                continue;
+            }
+            nodes.push(Node {
+                title: notion_title(name.trim_end_matches("_all")),
+                file: Some(path.clone()),
+                children: Vec::new(),
+            });
         }
     }
     Ok(nodes)
@@ -234,9 +277,8 @@ fn take_title(text: &str) -> (Option<String>, String) {
 
 /// Lê `path` (um `.md` ou uma pasta) como páginas debaixo de `parent`.
 pub fn import(path: &Path, parent: Option<PageId>, assets: &AssetLibrary) -> Result<Imported> {
-    let mut skipped = Vec::new();
     let roots = if path.is_dir() {
-        let children = read_dir(path, &mut skipped)?;
+        let children = read_dir(path)?;
         if children.is_empty() {
             bail!("nenhum arquivo Markdown em {}", path.display());
         }
@@ -283,6 +325,16 @@ pub fn import(path: &Path, parent: Option<PageId>, assets: &AssetLibrary) -> Res
     for (index, (node, parent_index)) in flat.iter().enumerate() {
         let mut title = node.title.clone();
         let blocks = match &node.file {
+            Some(file) if is_csv(file) => {
+                let text = fs::read_to_string(file)
+                    .with_context(|| format!("lendo {}", file.display()))?;
+                let cells = parse_csv(&text);
+                let mut table = ParsedBlock::table(cells);
+                if table.cells.is_empty() {
+                    table.cells = vec![vec![String::new()]];
+                }
+                vec![table]
+            }
             Some(file) => {
                 let text = fs::read_to_string(file)
                     .with_context(|| format!("lendo {}", file.display()))?;
@@ -308,7 +360,7 @@ pub fn import(path: &Path, parent: Option<PageId>, assets: &AssetLibrary) -> Res
         };
         pages.push(ImportedPage { meta, blocks });
     }
-    Ok(Imported { pages, skipped })
+    Ok(Imported { pages })
 }
 
 #[cfg(test)]
@@ -402,7 +454,7 @@ mod tests {
             .iter()
             .map(|page| page.meta.title.as_str())
             .collect();
-        assert_eq!(titles, ["Export-abc", "Guia", "Instalação"]);
+        assert_eq!(titles, ["Export-abc", "Guia", "Instalação", "Tarefas"]);
         assert_eq!(imported.pages[0].meta.parent, Some(parent));
         assert_eq!(
             imported.pages[1].meta.parent,
@@ -412,10 +464,9 @@ mod tests {
             imported.pages[2].meta.parent,
             Some(imported.pages[1].meta.id)
         );
-        assert_eq!(
-            imported.skipped,
-            ["Tarefas 0123456789abcdef0123456789abcdef.csv"]
-        );
+        let table = &imported.pages[3].blocks[0];
+        assert_eq!(table.kind, BlockKind::Table);
+        assert_eq!(table.cells, [["a", "b"]]);
 
         let guide = &imported.pages[1].blocks;
         assert_eq!(guide[0].kind, BlockKind::Callout);
@@ -428,6 +479,21 @@ mod tests {
         );
         assert_eq!(imported.pages[2].blocks[0].lang, "bash");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn csv_handles_quotes_commas_and_newlines() {
+        let rows = parse_csv(
+            "\u{feff}Nome,Notas\r\n\"Silva, Ana\",\"disse \"\"oi\"\"\nde novo\"\n\n,\nfim,x",
+        );
+        assert_eq!(
+            rows,
+            [
+                vec!["Nome", "Notas"],
+                vec!["Silva, Ana", "disse \"oi\"\nde novo"],
+                vec!["fim", "x"],
+            ]
+        );
     }
 
     #[test]

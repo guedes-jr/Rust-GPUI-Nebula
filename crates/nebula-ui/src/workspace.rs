@@ -1809,10 +1809,13 @@ mod tests {
                 "abre a primeira página importada"
             );
             let notice = this.notice.clone().unwrap();
-            assert!(
-                notice.contains("3 páginas") && notice.contains("1 tabela"),
-                "{notice}"
+            assert_eq!(
+                notice.as_ref(),
+                "Importadas 4 páginas",
+                "a tabela virou página"
             );
+            let table = this.tree.all().iter().find(|page| page.title == "Tarefas");
+            assert!(table.is_some_and(|page| page.parent == Some(wiki)));
         });
         assert_eq!(
             stored_text(cx, &workspace, tools).as_deref(),

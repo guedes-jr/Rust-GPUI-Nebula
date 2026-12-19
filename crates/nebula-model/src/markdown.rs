@@ -25,9 +25,18 @@ pub struct ParsedBlock {
     pub file_name: String,
     /// Código: `title="…"` da cerca.
     pub filename: String,
+    /// Tabela: células, linha a linha (a primeira é o cabeçalho).
+    pub cells: Vec<Vec<String>>,
 }
 
 impl ParsedBlock {
+    /// Um bloco de tabela com estas células.
+    pub fn table(cells: Vec<Vec<String>>) -> Self {
+        let mut block = Self::new(BlockKind::Table, 0, "");
+        block.cells = cells;
+        block
+    }
+
     fn new(kind: BlockKind, indent: u8, text: &str) -> Self {
         let (text, spans) = parse_inline(text);
         Self {
@@ -40,6 +49,7 @@ impl ParsedBlock {
             asset: String::new(),
             file_name: String::new(),
             filename: String::new(),
+            cells: Vec::new(),
         }
     }
 }
@@ -93,6 +103,7 @@ pub fn to_markdown(blocks: &[Block]) -> String {
             BlockKind::Divider => "---".into(),
             BlockKind::Image => format!("![{}]({ASSETS_PREFIX}{})", block.text, block.asset),
             BlockKind::File => format!("[{}]({ASSETS_PREFIX}{})", block.file_name, block.asset),
+            BlockKind::Table => table_markdown(&block.cells),
             BlockKind::Toggle => {
                 toggles.push(block.indent);
                 format!(
@@ -111,6 +122,60 @@ pub fn to_markdown(blocks: &[Block]) -> String {
         out.push("</details>".into());
     }
     out.join("\n")
+}
+
+/// Tabela GFM: cabeçalho, separador e as outras linhas. `|` nas células vira `\|`.
+fn table_markdown(cells: &[Vec<String>]) -> String {
+    let width = cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
+    let line = |row: &[String]| {
+        let mut parts: Vec<String> = row
+            .iter()
+            .map(|cell| cell.replace('|', "\\|").replace('\n', " "))
+            .collect();
+        parts.resize(width, String::new());
+        format!("| {} |", parts.join(" | "))
+    };
+    let mut lines = Vec::new();
+    let empty = vec![String::new(); width];
+    let header = cells.first().unwrap_or(&empty);
+    lines.push(line(header));
+    lines.push(format!("|{}|", vec![" --- "; width].join("|")));
+    for row in cells.iter().skip(1) {
+        lines.push(line(row));
+    }
+    lines.join("\n")
+}
+
+/// `|---|:---:|` (a linha que separa o cabeçalho numa tabela GFM).
+fn is_table_separator(line: &str) -> bool {
+    let inner = line.trim().trim_start_matches('|').trim_end_matches('|');
+    !inner.is_empty()
+        && inner.split('|').all(|part| {
+            let part = part.trim();
+            part.contains('-') && part.chars().all(|c| c == '-' || c == ':')
+        })
+}
+
+/// As células de uma linha `| a | b |`, com `\|` de volta a `|`.
+fn table_cells(line: &str) -> Vec<String> {
+    let inner = line.trim();
+    let inner = inner.strip_prefix('|').unwrap_or(inner);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    let mut cells = Vec::new();
+    let mut current = String::new();
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                current.push('|');
+                chars.next();
+            }
+            '|' => cells.push(std::mem::take(&mut current).trim().to_string()),
+            other => current.push(other),
+        }
+    }
+    cells.push(current.trim().to_string());
+    cells
 }
 
 fn quote(text: &str, prefix: &str) -> String {
@@ -236,7 +301,24 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 asset: String::new(),
                 file_name: String::new(),
                 filename,
+                cells: Vec::new(),
             });
+            continue;
+        }
+
+        // Tabela: uma linha com | seguida do separador |---|.
+        if trimmed.starts_with('|') && lines.peek().is_some_and(|next| is_table_separator(next)) {
+            lines.next();
+            let mut cells = vec![table_cells(trimmed)];
+            while let Some(next) = lines.peek().map(|line| line.trim())
+                && next.starts_with('|')
+            {
+                cells.push(table_cells(next));
+                lines.next();
+            }
+            let mut block = ParsedBlock::new(BlockKind::Table, 0, "");
+            block.cells = cells;
+            blocks.push(block);
             continue;
         }
 
@@ -361,6 +443,7 @@ pub fn parse_pasted(text: &str) -> Vec<ParsedBlock> {
             asset: String::new(),
             file_name: String::new(),
             filename: String::new(),
+            cells: Vec::new(),
         }];
     }
     blocks
@@ -625,6 +708,26 @@ mod tests {
             parse_markdown("![x](https://site/x.png)")[0].kind,
             BlockKind::Paragraph
         );
+    }
+
+    #[test]
+    fn tables_round_trip() {
+        let source = "| Serviço | Porta |\n| --- | --- |\n| api | 8080 |\n| a \\| b | 9090 |";
+        let parsed = parse_markdown(source);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].kind, BlockKind::Table);
+        assert_eq!(parsed[0].cells[2], ["a | b", "9090"], "pipe escapado");
+        let doc = PageDoc::from_parsed(&parsed);
+        assert_eq!(to_markdown(&doc.blocks()), source);
+        // Separador com alinhamento e sem bordas.
+        let aligned = parse_markdown("a | b\n:---|---:\n1 | 2");
+        assert_eq!(
+            aligned[0].kind,
+            BlockKind::Paragraph,
+            "sem | no começo não é tabela"
+        );
+        let aligned = parse_markdown("| a | b |\n|:---|---:|\n| 1 | 2 |");
+        assert_eq!(aligned[0].cells, [["a", "b"], ["1", "2"]]);
     }
 
     #[test]

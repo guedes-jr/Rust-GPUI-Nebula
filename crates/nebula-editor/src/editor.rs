@@ -1,5 +1,6 @@
 mod links;
 mod media;
+mod table;
 
 pub use self::links::PageRef;
 
@@ -112,6 +113,8 @@ struct Row {
     /// Linhas visuais na última vez que o editor desenhou (código muda de
     /// altura quando elas mudam).
     drawn_rows: usize,
+    /// Tabela: os campos das células (criados ao aparecer na tela).
+    cells: Vec<Vec<self::table::Cell>>,
     /// Só depois que o campo existe (ao aparecer na tela ou ser focado).
     _subscriptions: Option<[Subscription; 2]>,
 }
@@ -135,6 +138,8 @@ pub struct PageEditor {
     /// Link sob o cursor (sem seleção): mostra o link com "Abrir".
     cursor_link: Option<(BlockId, std::ops::Range<usize>, String)>,
     link_edit: Option<LinkEdit>,
+    /// Célula da tabela com o foco (bloco, linha, coluna).
+    table_cursor: Option<(BlockId, usize, usize)>,
     /// Edição do nome de arquivo de um bloco de código.
     filename_edit: Option<(BlockId, Entity<InputState>, Subscription)>,
     /// Blocos inteiros selecionados (Esc, ⇧↑/⇧↓, ⌘A duas vezes), por índice:
@@ -217,6 +222,7 @@ impl PageEditor {
             cursor_link: None,
             link_edit: None,
             filename_edit: None,
+            table_cursor: None,
             block_selection: None,
             pending_focus: None,
             focus_handle: cx.focus_handle(),
@@ -317,6 +323,11 @@ impl PageEditor {
         self.rows = rows;
         if self.focused.is_some_and(|id| self.row(id).is_none()) {
             self.focused = None;
+        }
+        for index in 0..self.rows.len() {
+            if self.rows[index].block.kind == BlockKind::Table {
+                self.sync_table(index, window, cx);
+            }
         }
         self.update_list(&old_ids, &changed, cx);
         cx.notify();
@@ -444,6 +455,7 @@ impl PageEditor {
             input: Field::pending(&block),
             block,
             drawn_rows: 0,
+            cells: Vec::new(),
             _subscriptions: None,
         }
     }
@@ -453,6 +465,10 @@ impl PageEditor {
         let Some(row) = self.rows.get(index) else {
             return;
         };
+        if row.block.kind == BlockKind::Table {
+            self.materialize_table(index, window, cx);
+            return;
+        }
         if !row.input.is_pending() {
             return;
         }
@@ -1423,6 +1439,30 @@ impl PageEditor {
         let end = cursor.clamp(menu.start + 1, text.len());
         text.replace_range(menu.start..end, "");
 
+        if item.kind == BlockKind::Table {
+            let (rows, cols) = self::table::NEW_TABLE;
+            let cells = vec![vec![String::new(); cols]; rows];
+            self.doc.checkpoint();
+            let empty = text.trim().is_empty() && row_kind_is_paragraph(&self.doc, id);
+            let at = self
+                .doc
+                .index_of(id)
+                .map_or(0, |index| index + usize::from(!empty));
+            let created = self
+                .doc
+                .set_text(id, &text)
+                .and_then(|()| self.doc.insert_table(at, &cells));
+            if empty {
+                self.doc.delete(id).ok();
+            }
+            self.doc.checkpoint();
+            if let Ok(table) = created {
+                self.sync(window, cx);
+                self.focus_cell(table, 0, 0, window, cx);
+                self.changed(cx);
+            }
+            return;
+        }
         if item.kind.has_asset() {
             // "/imagem" e "/arquivo" abrem o seletor; o bloco vazio dá lugar ao arquivo.
             self.doc.set_text(id, &text).ok();
@@ -1471,6 +1511,13 @@ impl PageEditor {
         let Some(index) = self.row_index(id) else {
             return;
         };
+        if self.rows[index].block.kind == BlockKind::Table {
+            // Vindo de cima entra na primeira linha; de baixo, na última.
+            let last = self.rows[index].block.cells.len().saturating_sub(1);
+            let r = if offset.is_some() { 0 } else { last };
+            self.focus_cell(id, r, 0, window, cx);
+            return;
+        }
         self.materialize(index, window, cx);
         self.list_state.scroll_to_reveal_item(index + 1);
         let row = &self.rows[index];
@@ -1488,7 +1535,8 @@ impl PageEditor {
         let mut next = index + direction;
         while next >= 0 && (next as usize) < self.rows.len() {
             let row = &self.rows[next as usize];
-            if row.block.kind.has_text() && !hidden[next as usize] {
+            let reachable = row.block.kind.has_text() || row.block.kind == BlockKind::Table;
+            if reachable && !hidden[next as usize] {
                 return Some(row.block.id);
             }
             next += direction;
@@ -2047,6 +2095,9 @@ impl PageEditor {
         let id = block.id;
         let indent = px(block.indent as f32 * INDENT_WIDTH);
 
+        if block.kind == BlockKind::Table {
+            return self.render_table(index, cx);
+        }
         if block.kind == BlockKind::File {
             return h_flex()
                 .id(("block", index))
@@ -2909,7 +2960,11 @@ fn placeholder(kind: BlockKind, focused: bool) -> &'static str {
         BlockKind::Code => "Código",
         BlockKind::Paragraph if focused => "Escreva, ou digite / para escolher o tipo de bloco",
         BlockKind::Image if focused => "Escreva uma legenda",
-        BlockKind::Paragraph | BlockKind::Divider | BlockKind::Image | BlockKind::File => "",
+        BlockKind::Paragraph
+        | BlockKind::Divider
+        | BlockKind::Image
+        | BlockKind::File
+        | BlockKind::Table => "",
     }
 }
 

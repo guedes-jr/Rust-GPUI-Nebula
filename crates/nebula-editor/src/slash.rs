@@ -16,7 +16,7 @@ pub(crate) struct SlashItem {
     keywords: &'static str,
 }
 
-pub(crate) const ITEMS: [SlashItem; 14] = [
+pub(crate) const ITEMS: [SlashItem; 15] = [
     SlashItem {
         kind: BlockKind::Paragraph,
         label: "Texto",
@@ -93,6 +93,13 @@ pub(crate) const ITEMS: [SlashItem; 14] = [
         hint: "Bloco de código",
         glyph: "{}",
         keywords: "code snippet programa",
+    },
+    SlashItem {
+        kind: BlockKind::Table,
+        label: "Tabela",
+        hint: "Grade de linhas e colunas",
+        glyph: "▦",
+        keywords: "table grade planilha colunas linhas",
     },
     SlashItem {
         kind: BlockKind::Image,

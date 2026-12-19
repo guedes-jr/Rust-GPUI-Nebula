@@ -15,8 +15,8 @@
 use std::fmt;
 
 use loro::{
-    Container, ExportMode, LoroDoc, LoroMap, LoroMovableList, LoroText, LoroValue, UndoManager,
-    ValueOrContainer,
+    Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroMovableList, LoroText, LoroValue,
+    UndoManager, ValueOrContainer,
 };
 use uuid::Uuid;
 
@@ -72,10 +72,12 @@ pub enum BlockKind {
     File,
     /// Título que recolhe os blocos indentados logo abaixo dele.
     Toggle,
+    /// Tabela de texto; a primeira linha é o cabeçalho.
+    Table,
 }
 
 impl BlockKind {
-    pub const ALL: [BlockKind; 14] = [
+    pub const ALL: [BlockKind; 15] = [
         BlockKind::Paragraph,
         BlockKind::Heading1,
         BlockKind::Heading2,
@@ -90,6 +92,7 @@ impl BlockKind {
         BlockKind::Image,
         BlockKind::File,
         BlockKind::Toggle,
+        BlockKind::Table,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -108,6 +111,7 @@ impl BlockKind {
             BlockKind::Image => "image",
             BlockKind::File => "file",
             BlockKind::Toggle => "toggle",
+            BlockKind::Table => "table",
         }
     }
 
@@ -136,7 +140,10 @@ impl BlockKind {
 
     /// O bloco tem texto editável.
     pub fn has_text(self) -> bool {
-        !matches!(self, BlockKind::Divider | BlockKind::File)
+        !matches!(
+            self,
+            BlockKind::Divider | BlockKind::File | BlockKind::Table
+        )
     }
 
     /// Imagem ou anexo: o bloco aponta para um asset.
@@ -184,6 +191,8 @@ pub struct Block {
     pub filename: String,
     /// Imagem: alinhamento quando mais estreita que a coluna.
     pub align: Align,
+    /// Tabela: o texto de cada célula, linha a linha (a primeira é o cabeçalho).
+    pub cells: Vec<Vec<String>>,
 }
 
 /// Alinhamento de uma imagem.
@@ -432,6 +441,15 @@ impl PageDoc {
             if !parsed.filename.is_empty() {
                 map.insert("filename", parsed.filename.as_str())?;
             }
+            if parsed.kind == BlockKind::Table {
+                let rows = map.insert_container("rows", LoroMovableList::new())?;
+                let width = parsed.cells.iter().map(Vec::len).max().unwrap_or(1).max(1);
+                for (r, row) in parsed.cells.iter().enumerate() {
+                    let mut row = row.clone();
+                    row.resize(width, String::new());
+                    Self::insert_row_raw(&rows, r, &row)?;
+                }
+            }
             if !parsed.asset.is_empty() {
                 Self::write_asset(
                     &map,
@@ -564,6 +582,12 @@ impl PageDoc {
             ),
             filename: string("filename").unwrap_or_default(),
             align: Align::parse(&string("align").unwrap_or_default()),
+            cells: match map.get("rows") {
+                Some(ValueOrContainer::Container(Container::MovableList(rows))) => {
+                    Self::read_cells(&rows)
+                }
+                _ => Vec::new(),
+            },
         })
     }
 
@@ -627,10 +651,154 @@ impl PageDoc {
     pub fn plain_text(&self) -> String {
         self.blocks()
             .iter()
-            .filter(|block| block.kind.has_text())
-            .map(|block| block.text.as_str())
+            .filter_map(|block| match block.kind {
+                // Tabelas entram na busca: células separadas por tab.
+                BlockKind::Table => Some(
+                    block
+                        .cells
+                        .iter()
+                        .map(|row| row.join("\t"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                ),
+                kind if kind.has_text() => Some(block.text.clone()),
+                _ => None,
+            })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    // Tabelas
+
+    fn read_cells(rows: &LoroMovableList) -> Vec<Vec<String>> {
+        (0..rows.len())
+            .filter_map(|r| match rows.get(r) {
+                Some(ValueOrContainer::Container(Container::List(row))) => Some(
+                    (0..row.len())
+                        .map(|c| match row.get(c) {
+                            Some(ValueOrContainer::Container(Container::Text(text))) => {
+                                text.to_string()
+                            }
+                            _ => String::new(),
+                        })
+                        .collect(),
+                ),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn rows_of(&self, id: BlockId) -> DocResult<LoroMovableList> {
+        let (_, map) = self.map_of(id)?;
+        match map.get("rows") {
+            Some(ValueOrContainer::Container(Container::MovableList(rows))) => Ok(rows),
+            _ => Ok(map.insert_container("rows", LoroMovableList::new())?),
+        }
+    }
+
+    fn row_at(rows: &LoroMovableList, r: usize) -> Option<LoroList> {
+        match rows.get(r)? {
+            ValueOrContainer::Container(Container::List(row)) => Some(row),
+            _ => None,
+        }
+    }
+
+    fn insert_row_raw(rows: &LoroMovableList, at: usize, cells: &[String]) -> DocResult<()> {
+        let row = rows.insert_container(at, LoroList::new())?;
+        for (c, cell) in cells.iter().enumerate() {
+            let text = row.insert_container(c, LoroText::new())?;
+            if !cell.is_empty() {
+                text.insert_utf8(0, cell)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Bloco de tabela com estas células (todas as linhas com o mesmo tamanho).
+    pub fn insert_table(&mut self, index: usize, cells: &[Vec<String>]) -> DocResult<BlockId> {
+        let index = index.min(self.len());
+        let id = self.insert_raw(index, BlockKind::Table, 0, "")?;
+        let width = cells.iter().map(Vec::len).max().unwrap_or(0).max(1);
+        let rows = self.rows_of(id)?;
+        for (r, row) in cells.iter().enumerate() {
+            let mut row = row.clone();
+            row.resize(width, String::new());
+            Self::insert_row_raw(&rows, r, &row)?;
+        }
+        self.commit();
+        Ok(id)
+    }
+
+    /// Troca o texto de uma célula (só o trecho que mudou).
+    pub fn set_cell(&mut self, id: BlockId, r: usize, c: usize, new: &str) -> DocResult<()> {
+        let rows = self.rows_of(id)?;
+        let Some(row) = Self::row_at(&rows, r) else {
+            return Err(DocError::BlockNotFound(id));
+        };
+        let Some(ValueOrContainer::Container(Container::Text(text))) = row.get(c) else {
+            return Err(DocError::BlockNotFound(id));
+        };
+        let old = text.to_string();
+        if old == new {
+            return Ok(());
+        }
+        let (start, old_end, new_end) = changed_range(&old, new);
+        if old_end > start {
+            text.delete_utf8(start, old_end - start)?;
+        }
+        if new_end > start {
+            text.insert_utf8(start, &new[start..new_end])?;
+        }
+        self.commit();
+        Ok(())
+    }
+
+    /// Linha vazia na posição `at`.
+    pub fn insert_table_row(&mut self, id: BlockId, at: usize) -> DocResult<()> {
+        let width = self
+            .block(id)
+            .map_or(1, |block| block.cells.first().map_or(1, Vec::len));
+        let rows = self.rows_of(id)?;
+        Self::insert_row_raw(&rows, at.min(rows.len()), &vec![String::new(); width])?;
+        self.commit();
+        Ok(())
+    }
+
+    /// Coluna vazia na posição `at`.
+    pub fn insert_table_column(&mut self, id: BlockId, at: usize) -> DocResult<()> {
+        let rows = self.rows_of(id)?;
+        for r in 0..rows.len() {
+            if let Some(row) = Self::row_at(&rows, r) {
+                row.insert_container(at.min(row.len()), LoroText::new())?;
+            }
+        }
+        self.commit();
+        Ok(())
+    }
+
+    /// Tira a linha `r` (a tabela fica com pelo menos uma).
+    pub fn delete_table_row(&mut self, id: BlockId, r: usize) -> DocResult<()> {
+        let rows = self.rows_of(id)?;
+        if rows.len() > 1 && r < rows.len() {
+            rows.delete(r, 1)?;
+            self.commit();
+        }
+        Ok(())
+    }
+
+    /// Tira a coluna `c` (a tabela fica com pelo menos uma).
+    pub fn delete_table_column(&mut self, id: BlockId, c: usize) -> DocResult<()> {
+        let rows = self.rows_of(id)?;
+        for r in 0..rows.len() {
+            if let Some(row) = Self::row_at(&rows, r)
+                && row.len() > 1
+                && c < row.len()
+            {
+                row.delete(c, 1)?;
+            }
+        }
+        self.commit();
+        Ok(())
     }
 
     fn insert_raw(
@@ -1642,6 +1810,48 @@ mod tests {
             PageDoc::hidden_blocks(&doc.blocks()),
             [false, true, true, false]
         );
+    }
+
+    fn table() -> (PageDoc, BlockId) {
+        let mut doc = PageDoc::new();
+        let cells = vec![
+            vec!["Nome".to_string(), "Porta".to_string()],
+            vec!["api".to_string(), "8080".to_string()],
+        ];
+        let id = doc.insert_table(1, &cells).unwrap();
+        (doc, id)
+    }
+
+    #[test]
+    fn tables_store_cells_and_change_shape() {
+        let (mut doc, id) = table();
+        assert_eq!(doc.block(id).unwrap().cells[1], ["api", "8080"]);
+        doc.set_cell(id, 1, 1, "9090").unwrap();
+        doc.insert_table_row(id, 2).unwrap();
+        doc.insert_table_column(id, 1).unwrap();
+        let cells = doc.block(id).unwrap().cells;
+        assert_eq!(
+            cells,
+            [["Nome", "", "Porta"], ["api", "", "9090"], ["", "", ""]]
+        );
+        doc.delete_table_column(id, 1).unwrap();
+        doc.delete_table_row(id, 2).unwrap();
+        assert_eq!(
+            doc.block(id).unwrap().cells,
+            [["Nome", "Porta"], ["api", "9090"]]
+        );
+        assert!(doc.plain_text().contains("api\t9090"), "entra na busca");
+        let restored = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+        assert_eq!(restored.block(id).unwrap().cells[1], ["api", "9090"]);
+    }
+
+    #[test]
+    fn tables_keep_at_least_one_row_and_column() {
+        let mut doc = PageDoc::new();
+        let id = doc.insert_table(1, &[vec!["só".to_string()]]).unwrap();
+        doc.delete_table_row(id, 0).unwrap();
+        doc.delete_table_column(id, 0).unwrap();
+        assert_eq!(doc.block(id).unwrap().cells, [["só"]]);
     }
 
     #[test]

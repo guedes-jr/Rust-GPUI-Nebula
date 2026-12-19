@@ -216,7 +216,6 @@ impl Workspace {
     ) {
         let mut first = None;
         let mut count = 0;
-        let mut skipped = 0;
         for path in paths {
             let imported = match nebula_io::import(&path, None, &self.assets) {
                 Ok(imported) => imported,
@@ -225,7 +224,6 @@ impl Workspace {
                     continue;
                 }
             };
-            skipped += imported.skipped.len();
             for page in &imported.pages {
                 self.tree.push(page.meta.clone());
             }
@@ -256,13 +254,10 @@ impl Workspace {
         if let Some(first) = first {
             self.navigate(Route::Page(first), window, cx);
         }
-        let mut message = match count {
+        let message = match count {
             1 => "Importada 1 página".to_string(),
             n => format!("Importadas {n} páginas"),
         };
-        if skipped > 0 {
-            message.push_str(&format!(" · {skipped} tabela(s) do Notion ficaram de fora"));
-        }
         self.notify_user(message, cx);
     }
 }
