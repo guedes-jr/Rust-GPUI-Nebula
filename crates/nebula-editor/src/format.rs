@@ -34,11 +34,16 @@ pub(crate) fn decorations(spans: &[Span]) -> Vec<TextDecoration> {
 
 fn style(marks: &Marks) -> HighlightStyle {
     let link = marks.link.is_some();
+    // Links para outras páginas em violeta; para fora, em azul.
+    let link_color = match &marks.link {
+        Some(url) if url.starts_with(nebula_model::PAGE_LINK_PREFIX) => ACCENT_VIOLET_SOFT,
+        _ => ACCENT_BLUE_SOFT,
+    };
     HighlightStyle {
         font_weight: marks.bold.then_some(FontWeight::BOLD),
         font_style: marks.italic.then_some(FontStyle::Italic),
         color: if link {
-            Some(color(ACCENT_BLUE_SOFT))
+            Some(color(link_color))
         } else if marks.code {
             Some(color(ACCENT_VIOLET_SOFT))
         } else {
@@ -47,7 +52,7 @@ fn style(marks: &Marks) -> HighlightStyle {
         background_color: marks.code.then(|| color(BG_HOVER)),
         underline: link.then(|| UnderlineStyle {
             thickness: px(1.),
-            color: Some(color(ACCENT_BLUE_SOFT).opacity(0.55)),
+            color: Some(color(link_color).opacity(0.55)),
             wavy: false,
         }),
         strikethrough: marks.strike.then(|| StrikethroughStyle {

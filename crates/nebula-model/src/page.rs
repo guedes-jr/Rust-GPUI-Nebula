@@ -38,6 +38,20 @@ impl fmt::Display for PageId {
     }
 }
 
+/// Prefixo dos links para outras páginas do workspace.
+pub const PAGE_LINK_PREFIX: &str = "nebula://page/";
+
+/// O endereço de um link para a página `id`.
+pub fn page_link(id: PageId) -> String {
+    format!("{PAGE_LINK_PREFIX}{id}")
+}
+
+/// A página de um link `nebula://page/…`.
+pub fn parse_page_link(url: &str) -> Option<PageId> {
+    let id = url.strip_prefix(PAGE_LINK_PREFIX)?;
+    Uuid::parse_str(id).ok().map(PageId)
+}
+
 /// Milissegundos desde a época Unix.
 pub fn now_millis() -> i64 {
     SystemTime::now()
@@ -56,6 +70,8 @@ pub struct PageMeta {
     pub favorite: bool,
     /// Na lixeira. As descendentes de uma página na lixeira também ficam ocultas.
     pub trashed: bool,
+    /// Capa no topo da página: `gradient:<n>` ou `asset:<id>`.
+    pub cover: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -74,6 +90,7 @@ impl PageMeta {
             parent: None,
             favorite: false,
             trashed: false,
+            cover: None,
             created_at: now,
             updated_at: now,
         }
@@ -290,6 +307,13 @@ impl PageTree {
         Ok(())
     }
 
+    pub fn set_cover(&mut self, id: PageId, cover: Option<String>) -> Result<(), TreeError> {
+        let page = self.get_mut(id)?;
+        page.cover = cover;
+        page.touch();
+        Ok(())
+    }
+
     pub fn set_favorite(&mut self, id: PageId, favorite: bool) -> Result<(), TreeError> {
         let page = self.get_mut(id)?;
         page.favorite = favorite;
@@ -488,6 +512,14 @@ mod tests {
             tree.create(Some(missing)),
             Err(TreeError::NotFound(missing))
         );
+    }
+
+    #[test]
+    fn page_links_round_trip() {
+        let id = PageId::new();
+        assert_eq!(parse_page_link(&page_link(id)), Some(id));
+        assert_eq!(parse_page_link("https://loro.dev"), None);
+        assert_eq!(parse_page_link("nebula://page/lixo"), None);
     }
 
     #[test]

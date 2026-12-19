@@ -43,7 +43,63 @@ const MIGRATIONS: &[&str] = &[
         plain_text TEXT NOT NULL DEFAULT '',
         updated_at INTEGER NOT NULL
     ) WITHOUT ROWID;",
+    // 4: busca (FTS5, sem acentos), links entre páginas e capa. Triggers
+    // mantêm o índice igual a pages e page_content.
+    "CREATE VIRTUAL TABLE page_search USING fts5(
+        page_id UNINDEXED, title, body,
+        tokenize = 'unicode61 remove_diacritics 2'
+    );
+    INSERT INTO page_search (page_id, title, body)
+        SELECT p.id, p.title, COALESCE(c.plain_text, '')
+        FROM pages p LEFT JOIN page_content c ON c.page_id = p.id;
+    CREATE TRIGGER pages_search_insert AFTER INSERT ON pages BEGIN
+        INSERT INTO page_search (page_id, title, body) VALUES (new.id, new.title, '');
+    END;
+    CREATE TRIGGER pages_search_title AFTER UPDATE OF title ON pages BEGIN
+        UPDATE page_search SET title = new.title WHERE page_id = new.id;
+    END;
+    CREATE TRIGGER pages_search_delete AFTER DELETE ON pages BEGIN
+        DELETE FROM page_search WHERE page_id = old.id;
+    END;
+    CREATE TRIGGER content_search_insert AFTER INSERT ON page_content BEGIN
+        UPDATE page_search SET body = new.plain_text WHERE page_id = new.page_id;
+    END;
+    CREATE TRIGGER content_search_update AFTER UPDATE OF plain_text ON page_content BEGIN
+        UPDATE page_search SET body = new.plain_text WHERE page_id = new.page_id;
+    END;
+    CREATE TABLE page_links (
+        source BLOB NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+        target BLOB NOT NULL,
+        PRIMARY KEY (source, target)
+    ) WITHOUT ROWID;
+    CREATE INDEX page_links_by_target ON page_links(target);
+    ALTER TABLE pages ADD COLUMN cover TEXT;",
 ];
+
+/// Marcas em volta dos termos encontrados no trecho de um resultado.
+pub const MATCH_START: char = '\u{1}';
+pub const MATCH_END: char = '\u{2}';
+
+/// Um resultado da busca.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHit {
+    pub page: PageId,
+    pub title: String,
+    /// Trecho do texto em volta do que foi achado, com os termos entre
+    /// [`MATCH_START`] e [`MATCH_END`]. Vazio se só o título bateu.
+    pub snippet: String,
+}
+
+/// A busca do FTS5 para o texto digitado: cada palavra é um prefixo, e todas
+/// precisam aparecer.
+fn fts_query(text: &str) -> Option<String> {
+    let terms: Vec<String> = text
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
+        .collect();
+    (!terms.is_empty()).then(|| terms.join(" "))
+}
 
 /// Onde fica o workspace padrão: `$NEBULA_WORKSPACE`, ou a pasta de dados do
 /// usuário (`~/Library/Application Support/Nebula` no macOS,
@@ -130,7 +186,7 @@ impl Store {
     /// Lê a árvore de páginas. Vazia num workspace novo.
     pub fn load_tree(&self) -> Result<PageTree> {
         let mut statement = self.conn.prepare(
-            "SELECT id, parent, title, icon, favorite, trashed, created_at, updated_at
+            "SELECT id, parent, title, icon, favorite, trashed, created_at, updated_at, cover
              FROM pages ORDER BY position",
         )?;
         let pages = statement
@@ -146,6 +202,7 @@ impl Store {
                     trashed: row.get(5)?,
                     created_at: row.get(6)?,
                     updated_at: row.get(7)?,
+                    cover: row.get(8)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -159,16 +216,18 @@ impl Store {
         {
             let mut upsert = tx.prepare_cached(
                 "INSERT INTO pages
-                    (id, parent, position, title, icon, favorite, trashed, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                    (id, parent, position, title, icon, favorite, trashed, created_at, updated_at,
+                     cover)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
                  ON CONFLICT (id) DO UPDATE SET
                     parent = excluded.parent, position = excluded.position,
                     title = excluded.title, icon = excluded.icon,
                     favorite = excluded.favorite, trashed = excluded.trashed,
-                    updated_at = excluded.updated_at
-                 WHERE (parent, position, title, icon, favorite, trashed, updated_at)
+                    updated_at = excluded.updated_at, cover = excluded.cover
+                 WHERE (parent, position, title, icon, favorite, trashed, updated_at, cover)
                     IS NOT (excluded.parent, excluded.position, excluded.title, excluded.icon,
-                            excluded.favorite, excluded.trashed, excluded.updated_at)",
+                            excluded.favorite, excluded.trashed, excluded.updated_at,
+                            excluded.cover)",
             )?;
             for (position, page) in tree.all().iter().enumerate() {
                 upsert.execute(params![
@@ -181,6 +240,7 @@ impl Store {
                     page.trashed,
                     page.created_at,
                     page.updated_at,
+                    page.cover,
                 ])?;
             }
 
@@ -252,6 +312,69 @@ impl Store {
             )
             .context("gravando o conteúdo da página")?;
         Ok(())
+    }
+
+    /// Busca em títulos e no texto das páginas (inclusive código e legendas),
+    /// sem diferenciar acentos. Títulos pesam mais.
+    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let Some(query) = fts_query(text) else {
+            return Ok(Vec::new());
+        };
+        let mut statement = self.conn.prepare_cached(
+            "SELECT page_id, title,
+                    snippet(page_search, 2, char(1), char(2), '…', 12)
+             FROM page_search WHERE page_search MATCH ?1
+             ORDER BY bm25(page_search, 0.0, 8.0, 1.0) LIMIT ?2",
+        )?;
+        let hits = statement
+            .query_map(params![query, limit as i64], |row| {
+                let id: [u8; 16] = row.get(0)?;
+                let snippet: String = row.get(2)?;
+                Ok(SearchHit {
+                    page: PageId::from_bytes(id),
+                    title: row.get(1)?,
+                    snippet: if snippet.contains(MATCH_START) {
+                        snippet
+                    } else {
+                        String::new()
+                    },
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(hits)
+    }
+
+    /// Guarda para quais páginas `source` aponta (os links `[[…]]` dela).
+    pub fn set_links(&mut self, source: PageId, targets: &[PageId]) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "DELETE FROM page_links WHERE source = ?1",
+            [source.as_bytes()],
+        )?;
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO page_links (source, target) VALUES (?1, ?2)",
+            )?;
+            for target in targets {
+                insert.execute([source.as_bytes(), target.as_bytes()])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Páginas com um link para `target`.
+    pub fn backlinks(&self, target: PageId) -> Result<Vec<PageId>> {
+        let mut statement = self
+            .conn
+            .prepare_cached("SELECT source FROM page_links WHERE target = ?1")?;
+        let sources = statement
+            .query_map([target.as_bytes()], |row| {
+                let id: [u8; 16] = row.get(0)?;
+                Ok(PageId::from_bytes(id))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(sources)
     }
 
     /// Lê uma página pelo id.
@@ -346,6 +469,108 @@ mod tests {
         assert!(
             store.save_content(child, b"x", "").is_err(),
             "página precisa existir"
+        );
+    }
+
+    fn seeded() -> (Store, PageTree) {
+        let mut store = Store::open_in_memory().unwrap();
+        let tree = PageTree::starter();
+        store.save_tree(&tree).unwrap();
+        (store, tree)
+    }
+
+    fn titles(hits: &[SearchHit]) -> Vec<&str> {
+        hits.iter().map(|hit| hit.title.as_str()).collect()
+    }
+
+    #[test]
+    fn search_finds_titles_and_text_without_accents() {
+        let (mut store, tree) = seeded();
+        let runbooks = tree.roots().nth(3).unwrap().id;
+        store
+            .save_content(
+                runbooks,
+                b"x",
+                "Rode cargo build --release\nDepois reinicie o serviço",
+            )
+            .unwrap();
+        assert_eq!(
+            titles(&store.search("decisoes", 10).unwrap()),
+            ["Decisões (ADRs)"]
+        );
+        let hits = store.search("servico", 10).unwrap();
+        assert_eq!(titles(&hits), ["Runbooks"]);
+        assert!(
+            hits[0].snippet.contains("\u{1}serviço\u{2}"),
+            "{:?}",
+            hits[0].snippet
+        );
+        // Prefixos, várias palavras e código.
+        assert_eq!(titles(&store.search("carg rel", 10).unwrap()), ["Runbooks"]);
+        assert!(store.search("   ", 10).unwrap().is_empty());
+        assert!(
+            store.search("\"*)(", 10).unwrap().is_empty(),
+            "aspas e símbolos não quebram"
+        );
+    }
+
+    #[test]
+    fn search_follows_renames_and_deletions() {
+        let (mut store, mut tree) = seeded();
+        let snippets = tree.roots().nth(4).unwrap().id;
+        tree.rename(snippets, "Trechos úteis").unwrap();
+        store.save_tree(&tree).unwrap();
+        assert_eq!(
+            titles(&store.search("uteis", 5).unwrap()),
+            ["Trechos úteis"]
+        );
+        assert!(store.search("snippets", 5).unwrap().is_empty());
+        tree.delete(snippets).unwrap();
+        store.save_tree(&tree).unwrap();
+        assert!(store.search("uteis", 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn titles_weigh_more_than_text() {
+        let (mut store, tree) = seeded();
+        let home = tree.roots().next().unwrap().id;
+        store
+            .save_content(home, b"x", "fala de endpoints de passagem")
+            .unwrap();
+        let hits = store.search("endpoints", 5).unwrap();
+        assert_eq!(titles(&hits)[0], "Endpoints");
+    }
+
+    #[test]
+    fn links_and_backlinks() {
+        let (mut store, tree) = seeded();
+        let roots: Vec<PageId> = tree.roots().map(|page| page.id).collect();
+        store.set_links(roots[0], &[roots[1], roots[2]]).unwrap();
+        store.set_links(roots[3], &[roots[1]]).unwrap();
+        let mut back = store.backlinks(roots[1]).unwrap();
+        back.sort();
+        let mut expected = vec![roots[0], roots[3]];
+        expected.sort();
+        assert_eq!(back, expected);
+        store.set_links(roots[0], &[]).unwrap();
+        assert_eq!(store.backlinks(roots[1]).unwrap(), [roots[3]]);
+    }
+
+    #[test]
+    fn covers_are_saved() {
+        let (mut store, mut tree) = seeded();
+        let home = tree.roots().next().unwrap().id;
+        tree.set_cover(home, Some("gradient:2".into())).unwrap();
+        store.save_tree(&tree).unwrap();
+        assert_eq!(
+            store
+                .load_tree()
+                .unwrap()
+                .get(home)
+                .unwrap()
+                .cover
+                .as_deref(),
+            Some("gradient:2")
         );
     }
 

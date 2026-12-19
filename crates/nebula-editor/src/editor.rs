@@ -1,4 +1,7 @@
+mod links;
 mod media;
+
+pub use self::links::PageRef;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -34,7 +37,7 @@ use nebula_model::{
 use nebula_storage::AssetLibrary;
 use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
 
-use self::media::Placement;
+use self::{links::LinkMenu, media::Placement};
 use crate::{
     field::Field,
     format::{self, EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike},
@@ -96,6 +99,8 @@ pub enum EditorEvent {
     FocusTitle,
     /// ⌘K sem texto selecionado: quem hospeda abre a command palette.
     OpenCommandPalette,
+    /// "Abrir página" num link `[[…]]`.
+    OpenPage(nebula_model::PageId),
 }
 
 struct Row {
@@ -144,6 +149,9 @@ pub struct PageEditor {
     assets: AssetLibrary,
     /// Imagem aberta em tela cheia.
     lightbox: Option<PathBuf>,
+    /// Páginas que `[[` oferece.
+    pages: Vec<PageRef>,
+    link_menu: Option<LinkMenu>,
 }
 
 /// Slash menu aberto num bloco.
@@ -169,6 +177,8 @@ impl PageEditor {
             doc,
             assets,
             lightbox: None,
+            pages: Vec::new(),
+            link_menu: None,
             rows: Vec::new(),
             focused: None,
             slash: None,
@@ -316,6 +326,9 @@ impl PageEditor {
                 if self.slash.as_ref().is_some_and(|menu| menu.block != id) {
                     self.slash = None;
                 }
+                if self.link_menu.as_ref().is_some_and(|menu| menu.block != id) {
+                    self.link_menu = None;
+                }
                 self.update_placeholder(id, true, window, cx);
             }
             InputEvent::Blur => {
@@ -436,7 +449,9 @@ impl PageEditor {
             return;
         }
 
-        self.track_slash(id, &self.rows[index].block.text.clone(), &value, cursor);
+        let old = self.rows[index].block.text.clone();
+        self.track_slash(id, &old, &value, cursor);
+        self.track_link_menu(id, &old, &value, cursor);
         if self.doc.set_text(id, &value).is_ok() {
             self.rows[index].block.text = value;
             self.refresh_spans(id, cx);
@@ -1214,6 +1229,12 @@ impl PageEditor {
             self.apply_slash(selected, window, cx);
             return;
         }
+        if self.link_menu_open_in(id) {
+            cx.stop_propagation();
+            let selected = self.link_menu.as_ref().map_or(0, |menu| menu.selected);
+            self.apply_page_link(selected, window, cx);
+            return;
+        }
         let Some(row) = self.row(id) else {
             return;
         };
@@ -1352,6 +1373,11 @@ impl PageEditor {
             self.move_slash_selection(direction, cx);
             return;
         }
+        if self.link_menu_open_in(id) {
+            cx.stop_propagation();
+            self.move_link_selection(direction, cx);
+            return;
+        }
         let Some(row) = self.row(id) else {
             return;
         };
@@ -1405,8 +1431,9 @@ impl PageEditor {
         };
         let range = row.input.selected_range(cx);
         let len = row.block.text.len();
-        if self.slash.is_some() {
+        if self.slash.is_some() || self.link_menu.is_some() {
             self.slash = None;
+            self.link_menu = None;
             cx.notify();
         }
         let at_edge = if direction < 0 {
@@ -1883,6 +1910,10 @@ impl PageEditor {
                     cx.stop_propagation();
                     this.slash = None;
                     cx.notify();
+                } else if this.link_menu.as_ref().is_some_and(|menu| menu.block == id) {
+                    cx.stop_propagation();
+                    this.link_menu = None;
+                    cx.notify();
                 } else if this.link_edit.is_none() {
                     // Esc num bloco seleciona o bloco inteiro.
                     cx.stop_propagation();
@@ -1917,6 +1948,9 @@ impl PageEditor {
             .relative()
             .children(marker)
             .child(body)
+            .when(self.link_menu_open_in(id), |this| {
+                this.child(self.render_link_menu(row_height + 6., cx))
+            })
             .when(self.slash_open_in(id), |this| {
                 this.child(self.render_slash_menu(row_height + 6., cx))
             })
@@ -2187,6 +2221,11 @@ impl PageEditor {
         top: f32,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let page = nebula_model::parse_page_link(&url);
+        let label = match page {
+            Some(page) => format!("📄 {}", self.page_title(page).unwrap_or("Página")),
+            None => url.clone(),
+        };
         let open = url.clone();
         gpui_kit::deferred(
             h_flex()
@@ -2212,8 +2251,12 @@ impl PageEditor {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_color(color(ACCENT_BLUE_SOFT))
-                        .child(url),
+                        .text_color(color(if page.is_some() {
+                            ACCENT_VIOLET_SOFT
+                        } else {
+                            ACCENT_BLUE_SOFT
+                        }))
+                        .child(label),
                 )
                 .child(
                     div()
@@ -2225,11 +2268,22 @@ impl PageEditor {
                         .cursor_pointer()
                         .text_color(color(TEXT_PRIMARY))
                         .hover(|style| style.bg(color(BG_HOVER)))
-                        .on_mouse_down(gpui_kit::MouseButton::Left, move |_, _, cx| {
-                            cx.stop_propagation();
-                            cx.open_url(&open);
-                        })
-                        .child("Abrir"),
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(move |_, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                // Link para outra página abre dentro do app.
+                                match page {
+                                    Some(page) => cx.emit(EditorEvent::OpenPage(page)),
+                                    None => cx.open_url(&open),
+                                }
+                            }),
+                        )
+                        .child(if page.is_some() {
+                            "Abrir página"
+                        } else {
+                            "Abrir"
+                        }),
                 )
                 .child(
                     div()

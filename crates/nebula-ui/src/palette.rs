@@ -4,6 +4,7 @@
 use nebula_model::{
     PageId, PageTree,
     fuzzy::{fold, score},
+    templates::TEMPLATES,
 };
 
 /// Quantas páginas aparecem com a busca vazia.
@@ -119,6 +120,13 @@ pub(crate) enum PaletteItem {
         location: String,
     },
     Command(Command),
+    /// A busca achou o texto dentro desta página; `snippet` traz o trecho.
+    Content {
+        id: PageId,
+        snippet: String,
+    },
+    /// Criar uma página a partir de um modelo de [`TEMPLATES`].
+    Template(usize),
     /// Criar uma página com este título.
     CreatePage(String),
 }
@@ -132,19 +140,31 @@ fn location(tree: &PageTree, id: PageId) -> String {
         .join(" / ")
 }
 
-/// Resultados para `query`: páginas, depois comandos e, se a busca não é vazia
-/// e nenhuma página tem exatamente esse título, "criar página".
-pub(crate) fn search(tree: &PageTree, query: &str) -> Vec<PaletteItem> {
+/// Resultados para `query`: páginas, depois comandos, modelos e, se a busca
+/// não é vazia e nenhuma página tem exatamente esse título, "criar página".
+/// Com a busca vazia, as páginas abertas há pouco (`recent`) vêm primeiro.
+pub(crate) fn search(tree: &PageTree, query: &str, recent: &[PageId]) -> Vec<PaletteItem> {
     let trimmed = query.trim();
     let folded = fold(trimmed);
     let visible = tree.all().iter().filter(|page| !tree.is_hidden(page.id));
 
     let mut items: Vec<PaletteItem> = if folded.is_empty() {
-        visible
+        let recent: Vec<PageId> = recent
+            .iter()
+            .filter(|id| tree.get(**id).is_some() && !tree.is_hidden(**id))
+            .copied()
+            .collect();
+        let rest = visible
+            .map(|page| page.id)
+            .filter(|id| !recent.contains(id));
+        recent
+            .iter()
+            .copied()
+            .chain(rest)
             .take(EMPTY_QUERY_PAGES)
-            .map(|page| PaletteItem::Page {
-                id: page.id,
-                location: location(tree, page.id),
+            .map(|id| PaletteItem::Page {
+                id,
+                location: location(tree, id),
             })
             .collect()
     } else {
@@ -183,6 +203,24 @@ pub(crate) fn search(tree: &PageTree, query: &str) -> Vec<PaletteItem> {
             .map(|(_, command)| PaletteItem::Command(command)),
     );
 
+    let mut templates: Vec<(i32, usize)> = TEMPLATES
+        .iter()
+        .enumerate()
+        .filter_map(|(index, template)| {
+            let name = score(&folded, template.name);
+            let keyword = score(&folded, "modelo template nova pagina").map(|score| score - 8);
+            name.max(keyword).map(|score| (score, index))
+        })
+        .collect();
+    if !folded.is_empty() {
+        templates.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    }
+    items.extend(
+        templates
+            .into_iter()
+            .map(|(_, index)| PaletteItem::Template(index)),
+    );
+
     let exact = tree
         .all()
         .iter()
@@ -210,7 +248,7 @@ mod tests {
     #[test]
     fn search_finds_pages_without_accents_with_their_location() {
         let tree = PageTree::starter();
-        let items = search(&tree, "decisoes");
+        let items = search(&tree, "decisoes", &[]);
         let PaletteItem::Page { id, location } = &items[0] else {
             panic!("esperava uma página: {items:?}");
         };
@@ -221,7 +259,7 @@ mod tests {
     #[test]
     fn empty_search_lists_pages_then_every_command() {
         let tree = PageTree::starter();
-        let items = search(&tree, "  ");
+        let items = search(&tree, "  ", &[]);
         assert_eq!(page_titles(&tree, &items).len(), EMPTY_QUERY_PAGES);
         let commands = items
             .iter()
@@ -236,21 +274,52 @@ mod tests {
     }
 
     #[test]
+    fn empty_search_starts_with_recent_pages() {
+        let tree = PageTree::starter();
+        let snippets = tree.roots().last().unwrap().id;
+        let items = search(&tree, "", &[snippets, PageId::new()]);
+        assert_eq!(
+            items[0],
+            PaletteItem::Page {
+                id: snippets,
+                location: String::new()
+            },
+            "recentes que ainda existem vêm primeiro"
+        );
+        let count = items
+            .iter()
+            .filter(|item| matches!(item, PaletteItem::Page { id, .. } if *id == snippets))
+            .count();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn templates_are_offered() {
+        let tree = PageTree::starter();
+        assert!(search(&tree, "adr", &[]).contains(&PaletteItem::Template(1)));
+        assert!(
+            search(&tree, "modelo", &[])
+                .iter()
+                .any(|item| matches!(item, PaletteItem::Template(_)))
+        );
+    }
+
+    #[test]
     fn commands_match_by_keyword() {
         let tree = PageTree::starter();
-        let items = search(&tree, "restaurar");
+        let items = search(&tree, "restaurar", &[]);
         assert!(items.contains(&PaletteItem::Command(Command::OpenTrash)));
     }
 
     #[test]
     fn offers_to_create_unless_the_title_exists() {
         let tree = PageTree::starter();
-        let items = search(&tree, "Notas de deploy ");
+        let items = search(&tree, "Notas de deploy ", &[]);
         assert_eq!(
             items.last(),
             Some(&PaletteItem::CreatePage("Notas de deploy".into()))
         );
-        let items = search(&tree, "snippets");
+        let items = search(&tree, "snippets", &[]);
         assert!(
             !items
                 .iter()
@@ -263,7 +332,7 @@ mod tests {
         let mut tree = PageTree::starter();
         let guide = tree.roots().nth(1).unwrap().id;
         tree.trash(guide).unwrap();
-        let titles = page_titles(&tree, &search(&tree, "adr"));
+        let titles = page_titles(&tree, &search(&tree, "adr", &[]));
         assert!(titles.is_empty(), "{titles:?}");
     }
 }

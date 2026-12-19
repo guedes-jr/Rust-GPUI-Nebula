@@ -10,7 +10,7 @@ mod field;
 mod format;
 mod slash;
 
-pub use editor::{EditorEvent, PageEditor};
+pub use editor::{EditorEvent, PageEditor, PageRef};
 pub use format::{EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike};
 
 /// Contexto de teclado do editor, para os atalhos de formatação.

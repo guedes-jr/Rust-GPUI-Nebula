@@ -11,7 +11,8 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use nebula_model::PageMeta;
+use nebula_model::{PageId, PageMeta, templates::TEMPLATES};
+use nebula_storage::{MATCH_END, MATCH_START};
 use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
 
 use crate::{
@@ -21,6 +22,8 @@ use crate::{
 };
 
 const PALETTE_WIDTH: f32 = 600.;
+/// Resultados do texto das páginas que entram na palette.
+const MAX_CONTENT_HITS: usize = 6;
 const LIST_MAX_HEIGHT: f32 = 380.;
 const ROW_HEIGHT: f32 = 36.;
 
@@ -49,7 +52,7 @@ impl Workspace {
         input.update(cx, |input, cx| input.focus(window, cx));
         self.palette = Some(CommandPalette {
             input,
-            items: search(&self.tree, ""),
+            items: search(&self.tree, "", &self.recent),
             selected: 0,
             scroll: ScrollHandle::new(),
             _subscription: subscription,
@@ -73,13 +76,18 @@ impl Workspace {
     ) {
         match event {
             InputEvent::Change => {
+                if self.palette.is_none() {
+                    return;
+                }
                 let query = input.read(cx).value();
+                let mut items = search(&self.tree, &query, &self.recent);
+                self.add_content_hits(&query, &mut items);
                 if let Some(palette) = &mut self.palette {
-                    palette.items = search(&self.tree, &query);
+                    palette.items = items;
                     palette.selected = 0;
                     palette.scroll.scroll_to_item(0);
-                    cx.notify();
                 }
+                cx.notify();
             }
             InputEvent::PressEnter { secondary, .. } => {
                 if let Some(selected) = self.palette.as_ref().map(|palette| palette.selected) {
@@ -133,6 +141,10 @@ impl Workspace {
                 self.open_route(Route::Page(id), secondary, window, cx);
             }
             PaletteItem::Command(command) => self.run_command(command, window, cx),
+            PaletteItem::Content { id, .. } => {
+                self.open_route(Route::Page(id), secondary, window, cx)
+            }
+            PaletteItem::Template(index) => self.create_from_template(index, secondary, window, cx),
         }
     }
 
@@ -160,6 +172,39 @@ impl Workspace {
             Command::OpenTrash => self.navigate(Route::Trash, window, cx),
             Command::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
         }
+    }
+
+    /// Acrescenta os resultados da busca no texto das páginas (logo depois das
+    /// páginas achadas pelo título), sem repetir páginas.
+    fn add_content_hits(&self, query: &str, items: &mut Vec<PaletteItem>) {
+        if query.trim().chars().count() < 2 {
+            return;
+        }
+        let Ok(hits) = self.store_search(query) else {
+            return;
+        };
+        let listed: Vec<PageId> = items
+            .iter()
+            .filter_map(|item| match item {
+                PaletteItem::Page { id, .. } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let content: Vec<PaletteItem> = hits
+            .into_iter()
+            .filter(|hit| !hit.snippet.is_empty() && !listed.contains(&hit.page))
+            .filter(|hit| self.tree.get(hit.page).is_some() && !self.tree.is_hidden(hit.page))
+            .take(MAX_CONTENT_HITS)
+            .map(|hit| PaletteItem::Content {
+                id: hit.page,
+                snippet: hit.snippet,
+            })
+            .collect();
+        let at = items
+            .iter()
+            .rposition(|item| matches!(item, PaletteItem::Page { .. }))
+            .map_or(0, |last| last + 1);
+        items.splice(at..at, content);
     }
 
     pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -330,6 +375,32 @@ impl Workspace {
                 format!("Criar página “{title}”").into(),
                 None,
             ),
+            PaletteItem::Content { id, snippet } => {
+                let page = self.tree.get(*id);
+                (
+                    page_icon(page),
+                    page.map_or("Sem título".into(), |page| {
+                        page.display_title().to_string().into()
+                    }),
+                    Some(snippet_element(snippet).into_any_element()),
+                )
+            }
+            PaletteItem::Template(index) => {
+                let template = &TEMPLATES[*index];
+                (
+                    div().text_sm().child(template.icon).into_any_element(),
+                    format!("Nova página: {}", template.name).into(),
+                    Some(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(color(TEXT_FAINT))
+                            .child(template.description)
+                            .into_any_element(),
+                    ),
+                )
+            }
         };
 
         h_flex()
@@ -393,7 +464,9 @@ impl Workspace {
 fn group_of(item: &PaletteItem) -> Option<&'static str> {
     match item {
         PaletteItem::Page { .. } => Some("Páginas"),
+        PaletteItem::Content { .. } => Some("No conteúdo"),
         PaletteItem::Command(_) => Some("Comandos"),
+        PaletteItem::Template(_) => Some("Modelos"),
         PaletteItem::CreatePage(_) => None,
     }
 }
@@ -417,6 +490,39 @@ fn list_child_index(items: &[PaletteItem], selected: usize) -> usize {
         child += 1;
     }
     child
+}
+
+/// Trecho de um resultado com os termos achados em destaque.
+fn snippet_element(snippet: &str) -> impl IntoElement {
+    let mut row = h_flex()
+        .min_w_0()
+        .overflow_hidden()
+        .text_xs()
+        .text_color(color(TEXT_FAINT));
+    let mut rest = snippet;
+    while !rest.is_empty() {
+        match rest.split_once(MATCH_START) {
+            Some((before, after)) => {
+                if !before.is_empty() {
+                    row = row.child(div().flex_none().child(before.replace('\n', " ")));
+                }
+                let (found, tail) = after.split_once(MATCH_END).unwrap_or((after, ""));
+                row = row.child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(color(ACCENT_VIOLET_SOFT))
+                        .child(found.to_string()),
+                );
+                rest = tail;
+            }
+            None => {
+                row = row.child(div().flex_none().child(rest.replace('\n', " ")));
+                rest = "";
+            }
+        }
+    }
+    row
 }
 
 fn group_label(label: &'static str) -> impl IntoElement {

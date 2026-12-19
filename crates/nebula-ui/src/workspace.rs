@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::*,
     px,
 };
-use nebula_editor::{EditorEvent, PageEditor};
+use nebula_editor::{EditorEvent, PageEditor, PageRef};
 use nebula_model::{PageDoc, PageId, PageTree, Placement};
 use nebula_storage::{AssetLibrary, Store};
 use nebula_theme::{color, palette::*};
@@ -49,6 +49,11 @@ pub struct ActivateTab(pub usize);
 /// Espera depois da última mudança antes de gravar.
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(400);
 
+/// Chave, em `settings`, das páginas recentes.
+const RECENT_SETTING: &str = "session.recent";
+/// Quantas páginas recentes guardar.
+const MAX_RECENT: usize = 12;
+
 /// Chave, em `settings`, das abas abertas.
 const TABS_SETTING: &str = "session.tabs";
 
@@ -64,7 +69,7 @@ pub struct Workspace {
     pub(crate) tree: PageTree,
     store: Store,
     /// Onde ficam as imagens e os anexos das páginas.
-    assets: AssetLibrary,
+    pub(crate) assets: AssetLibrary,
     pub(crate) tabs: Tabs,
     pub(crate) expanded: HashSet<PageId>,
     sidebar_open: bool,
@@ -72,10 +77,16 @@ pub struct Workspace {
     save_task: Option<Task<()>>,
     pub(crate) save_error: Option<SharedString>,
     pub(crate) palette: Option<CommandPalette>,
+    /// Páginas abertas há pouco, da mais recente para a mais antiga.
+    pub(crate) recent: Vec<PageId>,
     /// Editores das páginas já abertas nesta sessão.
     pub(crate) editors: HashMap<PageId, OpenEditor>,
     /// Páginas com conteúdo ainda não gravado.
     dirty_content: HashSet<PageId>,
+    /// Seletor de ícone aberto na página atual.
+    pub(crate) icon_picker: bool,
+    /// A última lista de páginas enviada aos editores (para `[[`).
+    page_refs: Vec<PageRef>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -117,6 +128,18 @@ impl Workspace {
         };
 
         let first = tree.roots().next().map(|page| Route::Page(page.id));
+        let recent: Vec<PageId> = store
+            .setting(RECENT_SETTING)
+            .ok()
+            .flatten()
+            .map(|lines| {
+                lines
+                    .lines()
+                    .filter_map(|line| nebula_model::Uuid::parse_str(line).ok().map(PageId))
+                    .filter(|id| tree.get(*id).is_some())
+                    .collect()
+            })
+            .unwrap_or_default();
         let tabs = store
             .setting(TABS_SETTING)
             .ok()
@@ -145,8 +168,11 @@ impl Workspace {
             save_task: None,
             save_error,
             palette: None,
+            recent,
             editors: HashMap::new(),
             dirty_content: HashSet::new(),
+            page_refs: Vec::new(),
+            icon_picker: false,
             _subscriptions: subscriptions,
         };
         this.show_active(window, cx);
@@ -197,8 +223,12 @@ impl Workspace {
     /// Sincroniza a interface com a rota da aba ativa: o campo de título, a
     /// árvore aberta até a página, e agenda a gravação da sessão.
     fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.icon_picker = false;
         if let Some(Route::Page(id)) = self.route() {
             self.ensure_editor(id, window, cx);
+            self.recent.retain(|recent| *recent != id);
+            self.recent.insert(0, id);
+            self.recent.truncate(MAX_RECENT);
             // Garante que a página fique visível na árvore.
             let ancestors: Vec<PageId> = self
                 .tree
@@ -278,8 +308,24 @@ impl Workspace {
                 PageDoc::new()
             }
         };
+        self.open_editor(id, doc, window, cx);
+    }
+
+    /// Cria o editor da página com `doc`.
+    fn open_editor(
+        &mut self,
+        id: PageId,
+        doc: PageDoc,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let assets = self.assets.clone();
-        let editor = cx.new(|cx| PageEditor::new(doc, assets, window, cx));
+        let pages = self.current_page_refs();
+        let editor = cx.new(|cx| {
+            let mut editor = PageEditor::new(doc, assets, window, cx);
+            editor.set_pages(pages);
+            editor
+        });
         let subscription = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
             this.on_editor_event(id, event.clone(), window, cx)
         });
@@ -309,6 +355,7 @@ impl Workspace {
                 self.changed(cx);
             }
             EditorEvent::OpenCommandPalette => self.toggle_palette(window, cx),
+            EditorEvent::OpenPage(page) => self.open_page(page, window, cx),
             EditorEvent::NavigateBack => self.go_back(&GoBack, window, cx),
             EditorEvent::NavigateForward => self.go_forward(&GoForward, window, cx),
             EditorEvent::FocusTitle => {
@@ -318,6 +365,52 @@ impl Workspace {
                     input.set_selections(vec![(end..end, false)], cx);
                 });
             }
+        }
+    }
+
+    /// Busca no título e no texto das páginas.
+    pub(crate) fn store_search(
+        &self,
+        query: &str,
+    ) -> anyhow::Result<Vec<nebula_storage::SearchHit>> {
+        self.store.search(query, 20)
+    }
+
+    /// Páginas (visíveis) com link para `id`.
+    pub(crate) fn backlinks(&self, id: PageId) -> Vec<PageId> {
+        self.store
+            .backlinks(id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|source| {
+                *source != id && self.tree.get(*source).is_some() && !self.tree.is_hidden(*source)
+            })
+            .collect()
+    }
+
+    /// Página nova a partir do modelo `index` de [`TEMPLATES`].
+    pub(crate) fn create_from_template(
+        &mut self,
+        index: usize,
+        new_tab: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(template) = nebula_model::templates::TEMPLATES.get(index) else {
+            return;
+        };
+        let Ok(id) = self.tree.create(None) else {
+            return;
+        };
+        self.tree.rename(id, template.title).ok();
+        self.tree.set_icon(id, Some(template.icon.to_string())).ok();
+        self.open_editor(id, template.doc(), window, cx);
+        self.dirty_content.insert(id);
+        self.changed(cx);
+        if new_tab {
+            self.open_in_new_tab(Route::Page(id), window, cx);
+        } else {
+            self.open_page(id, window, cx);
         }
     }
 
@@ -527,8 +620,36 @@ impl Workspace {
 
     // Persistência
 
+    /// As páginas visíveis, para a lista `[[` dos editores.
+    fn current_page_refs(&self) -> Vec<PageRef> {
+        self.tree
+            .all()
+            .iter()
+            .filter(|page| !self.tree.is_hidden(page.id))
+            .map(|page| PageRef {
+                id: page.id,
+                title: page.title.clone(),
+                icon: page.icon.clone(),
+            })
+            .collect()
+    }
+
+    /// Envia a lista de páginas aos editores abertos, se ela mudou.
+    fn push_page_refs(&mut self, cx: &mut Context<Self>) {
+        let refs = self.current_page_refs();
+        if refs == self.page_refs {
+            return;
+        }
+        for open in self.editors.values() {
+            let refs = refs.clone();
+            open.editor.update(cx, |editor, _| editor.set_pages(refs));
+        }
+        self.page_refs = refs;
+    }
+
     /// Marca a árvore como alterada: redesenha e agenda o autosave.
     pub(crate) fn changed(&mut self, cx: &mut Context<Self>) {
+        self.push_page_refs(cx);
         self.save_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(AUTOSAVE_DELAY).await;
             this.update(cx, |this, cx| this.flush(cx)).ok();
@@ -542,11 +663,13 @@ impl Workspace {
             return;
         }
         let session = self.tabs.encode();
+        let recent: Vec<String> = self.recent.iter().map(PageId::to_string).collect();
         // A árvore primeiro: o conteúdo referencia a página.
         let mut result = self
             .store
             .save_tree(&self.tree)
-            .and_then(|()| self.store.set_setting(TABS_SETTING, &session));
+            .and_then(|()| self.store.set_setting(TABS_SETTING, &session))
+            .and_then(|()| self.store.set_setting(RECENT_SETTING, &recent.join("\n")));
         for id in std::mem::take(&mut self.dirty_content) {
             let Some(open) = self.editors.get(&id) else {
                 continue;
@@ -554,11 +677,19 @@ impl Workspace {
             if self.tree.get(id).is_none() {
                 continue;
             }
-            let (snapshot, text) = {
+            let (snapshot, text, links) = {
                 let editor = open.editor.read(cx);
-                (editor.snapshot(), editor.plain_text())
+                (
+                    editor.snapshot(),
+                    editor.plain_text(),
+                    editor.doc().linked_pages(),
+                )
             };
-            if let Err(error) = self.store.save_content(id, &snapshot, &text) {
+            let saved = self
+                .store
+                .save_content(id, &snapshot, &text)
+                .and_then(|()| self.store.set_links(id, &links));
+            if let Err(error) = saved {
                 // Fica pendente para a próxima tentativa.
                 self.dirty_content.insert(id);
                 result = result.and(Err(error));
@@ -1384,5 +1515,150 @@ mod tests {
             )
         });
         assert_eq!((title.as_str(), text.as_str()), ("Título", "texto"));
+    }
+
+    #[gpui_kit::test]
+    async fn palette_finds_text_inside_pages(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        bind_palette_keys(cx);
+        // "itálico" só aparece no texto da página Início, não em títulos.
+        type_in_palette(cx, window, &["cmd-k"], "italico");
+        let items = workspace.read_with(cx, |this, _| this.palette.as_ref().unwrap().items.clone());
+        let content = items.iter().find_map(|item| match item {
+            crate::palette::PaletteItem::Content { id, snippet } => Some((*id, snippet.clone())),
+            _ => None,
+        });
+        let (id, snippet) = content.expect("achou no conteúdo");
+        let home = workspace.read_with(cx, |this, _| this.tree.roots().next().unwrap().id);
+        assert_eq!(id, home);
+        assert!(snippet.contains("\u{1}itálico\u{2}"), "{snippet:?}");
+        press(cx, window, "enter");
+        assert_eq!(
+            workspace.read_with(cx, |this, _| this.active_page()),
+            Some(home)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn templates_create_a_filled_page(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.create_from_template(1, false, window, cx)
+        });
+        let id = workspace.read_with(cx, |this, _| this.active_page().unwrap());
+        let (title, icon) = workspace.read_with(cx, |this, _| {
+            let page = this.tree.get(id).unwrap();
+            (page.title.clone(), page.icon.clone())
+        });
+        assert!(title.starts_with("ADR"), "{title}");
+        assert_eq!(icon.as_deref(), Some("🧭"));
+        saved(cx, &workspace);
+        let text = stored_text(cx, &workspace, id).unwrap();
+        assert!(
+            text.contains("Contexto") && text.contains("Consequências"),
+            "{text}"
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn recent_pages_lead_the_empty_palette(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let roots: Vec<PageId> = workspace.read_with(cx, |this, _| {
+            this.tree.roots().map(|page| page.id).collect()
+        });
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(roots[3], window, cx);
+            this.open_page(roots[2], window, cx);
+        });
+        let recent = workspace.read_with(cx, |this, _| this.recent.clone());
+        assert_eq!(&recent[..3], &[roots[2], roots[3], roots[0]]);
+        let first = workspace.read_with(cx, |this, _| {
+            crate::palette::search(&this.tree, "", &this.recent)[1].clone()
+        });
+        assert!(matches!(first, crate::palette::PaletteItem::Page { id, .. } if id == roots[3]));
+        // A lista sobrevive ao reabrir o workspace.
+        saved(cx, &workspace);
+        let stored = workspace.read_with(cx, |this, _| this.store.setting(RECENT_SETTING).unwrap());
+        assert!(stored.unwrap().starts_with(&roots[2].to_string()));
+    }
+
+    #[gpui_kit::test]
+    async fn links_between_pages_show_backlinks_and_open(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let roots: Vec<PageId> = workspace.read_with(cx, |this, _| {
+            this.tree.roots().map(|page| page.id).collect()
+        });
+        let (source, target) = (roots[1], roots[3]);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(source, window, cx);
+            this.focus_editor(source, window, cx);
+        });
+        steps(cx, window, &["veja ", "[", "[", "runbo", "[enter]"]);
+        saved(cx, &workspace);
+        assert_eq!(
+            workspace.read_with(cx, |this, _| this.backlinks(target)),
+            [source]
+        );
+
+        // "Mencionada em" aparece na página citada.
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(target, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(
+                window
+                    .try_find(SharedString::from(format!("backlink-{source}")))
+                    .is_some()
+            );
+        })
+        .unwrap();
+
+        // O editor pede para abrir a página do link.
+        let editor = workspace.read_with(cx, |this, _| this.editors[&source].editor.clone());
+        cx.update(|cx| editor.update(cx, |_, cx| cx.emit(EditorEvent::OpenPage(source))));
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(cx, |this, _| this.active_page()),
+            Some(source)
+        );
+    }
+
+    #[gpui_kit::test]
+    async fn icon_and_cover(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let runbooks = workspace.read_with(cx, |this, _| this.tree.roots().nth(3).unwrap().id);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(runbooks, window, cx);
+            this.icon_picker = true;
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(("emoji", 0usize), cx);
+        })
+        .unwrap();
+        let icon = workspace.read_with(cx, |this, _| this.tree.get(runbooks).unwrap().icon.clone());
+        assert_eq!(icon.as_deref(), Some(crate::cover::EMOJIS[0]));
+        assert!(
+            workspace.read_with(cx, |this, _| !this.icon_picker),
+            "escolher fecha a grade"
+        );
+
+        update(cx, window, &workspace, |this, _, cx| {
+            this.set_page_cover(runbooks, Some(crate::cover::Cover::Gradient(0)), cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("page-cover").visible());
+        })
+        .unwrap();
+        let cover =
+            workspace.read_with(cx, |this, _| this.tree.get(runbooks).unwrap().cover.clone());
+        assert_eq!(cover.as_deref(), Some("gradient:0"));
+        let stored = saved(cx, &workspace);
+        assert_eq!(
+            stored.get(runbooks).unwrap().cover.as_deref(),
+            Some("gradient:0")
+        );
     }
 }

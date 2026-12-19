@@ -11,6 +11,7 @@ pub mod fuzzy;
 pub mod markdown;
 mod marks;
 mod page;
+pub mod templates;
 
 pub use block::{
     AssetInfo, Block, BlockId, BlockKind, DocError, DocResult, MAX_INDENT, MIN_IMAGE_WIDTH,
@@ -18,4 +19,7 @@ pub use block::{
 };
 pub use marks::{InlineShortcut, Mark, Marks, Span, covers, inline_shortcut, marks_at};
 
-pub use page::{PageId, PageMeta, PageTree, Placement, TreeError, Uuid, now_millis};
+pub use page::{
+    PAGE_LINK_PREFIX, PageId, PageMeta, PageTree, Placement, TreeError, Uuid, now_millis,
+    page_link, parse_page_link,
+};

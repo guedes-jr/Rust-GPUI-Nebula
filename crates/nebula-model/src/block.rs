@@ -555,6 +555,22 @@ impl PageDoc {
         Ok((index, map))
     }
 
+    /// Páginas citadas por links `nebula://page/…`, sem repetir, na ordem em
+    /// que aparecem.
+    pub fn linked_pages(&self) -> Vec<crate::PageId> {
+        let mut pages = Vec::new();
+        for block in self.blocks() {
+            for span in &block.spans {
+                if let Some(page) = span.marks.link.as_deref().and_then(crate::parse_page_link)
+                    && !pages.contains(&page)
+                {
+                    pages.push(page);
+                }
+            }
+        }
+        pages
+    }
+
     /// Texto de todos os blocos, um por linha (para busca e exportação).
     pub fn plain_text(&self) -> String {
         self.blocks()
@@ -1494,6 +1510,24 @@ mod tests {
             "a legenda entra na busca"
         );
         assert!(BlockKind::Image.has_text() && !BlockKind::File.has_text());
+    }
+
+    #[test]
+    fn linked_pages_are_found_in_links() {
+        let (a, b) = (crate::PageId::new(), crate::PageId::new());
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "veja Alfa e Beta"),
+            (BlockKind::Bullet, 0, "Alfa de novo, e um site"),
+        ]);
+        let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+        doc.set_link(ids[0], 5..9, Some(&crate::page_link(a)))
+            .unwrap();
+        doc.set_link(ids[0], 12..16, Some(&crate::page_link(b)))
+            .unwrap();
+        doc.set_link(ids[1], 0..4, Some(&crate::page_link(a)))
+            .unwrap();
+        doc.set_link(ids[1], 19..23, Some("https://site")).unwrap();
+        assert_eq!(doc.linked_pages(), [a, b]);
     }
 
     #[test]

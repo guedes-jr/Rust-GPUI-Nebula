@@ -54,7 +54,8 @@ com o hash do conteúdo como nome.
 
 | Ação | macOS | Linux |
 |---|---|---|
-| Buscar páginas e comandos | ⌘K | Ctrl+K |
+| Buscar páginas, conteúdo, comandos e modelos | ⌘K | Ctrl+K |
+| Link para outra página | `[[` | `[[` |
 | Negrito / itálico / código / tachado | ⌘B / ⌘I / ⌘E / ⌘⇧X | Ctrl+B / Ctrl+I / Ctrl+E / Ctrl+Shift+X |
 | Link no texto selecionado | ⌘K | Ctrl+K |
 | Selecionar o bloco / estender | Esc, ⇧↑ ⇧↓ | Esc, Shift+↑ Shift+↓ |

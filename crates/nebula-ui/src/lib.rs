@@ -5,6 +5,7 @@
 //! [`nebula_storage::Store`] com autosave.
 
 pub mod assets;
+mod cover;
 mod page_view;
 mod palette;
 mod palette_view;

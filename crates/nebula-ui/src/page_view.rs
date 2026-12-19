@@ -1,5 +1,6 @@
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled, Window,
+    AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
+    TestSupportExt as _, Window,
     component::{
         Icon, IconName, Sizable,
         button::{Button, ButtonVariants},
@@ -46,38 +47,63 @@ impl Workspace {
         let children: Vec<AnyElement> = self
             .tree
             .children_of(Some(page.id))
-            .map(|child| child_page_card(child, cx))
+            .map(|child| child_page_card("child", child, cx))
             .collect();
         let editor = self.editors.get(&id).map(|open| open.editor.clone());
 
+        let backlinks: Vec<AnyElement> = self
+            .backlinks(id)
+            .into_iter()
+            .filter_map(|source| self.tree.get(source))
+            .map(|source| child_page_card("backlink", source, cx))
+            .collect();
+
+        let cover = self.render_cover(page, cx);
         let (scroll, column) = page_column("page-scroll");
         scroll
-            .child(column.child(self.page_header(page)).children(editor).when(
-                !children.is_empty(),
-                |this| {
-                    this.child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(color(TEXT_FAINT))
-                                    .pb_1()
-                                    .child("Subpáginas"),
-                            )
-                            .children(children),
-                    )
-                },
-            ))
+            .children(cover)
+            .child(
+                column
+                    .child(self.page_header(page, cx))
+                    .children(editor)
+                    .child(page_list("Subpáginas", children))
+                    .child(page_list("Mencionada em", backlinks)),
+            )
             .into_any_element()
     }
 
-    fn page_header(&self, page: &PageMeta) -> impl IntoElement {
+    fn page_header(&self, page: &PageMeta, cx: &mut Context<Self>) -> impl IntoElement {
+        let has_cover = page.cover.is_some();
         v_flex()
+            .id("page-header")
+            .group("page-header")
             .gap_3()
+            .relative()
+            .child(self.render_header_actions(page, cx))
             .when_some(page.icon.clone(), |this, icon| {
-                this.child(div().text_size(px(44.)).line_height(px(52.)).child(icon))
+                this.child(
+                    div()
+                        .id("page-icon")
+                        .test_support()
+                        .w(px(64.))
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(color(BG_HOVER)))
+                        // Com capa, o ícone sobe um pouco sobre ela.
+                        .when(has_cover, |this| this.mt(px(-58.)))
+                        .text_size(px(48.))
+                        .line_height(px(64.))
+                        .flex()
+                        .justify_center()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.icon_picker = !this.icon_picker;
+                            cx.notify();
+                        }))
+                        .child(icon),
+                )
+            })
+            .when(self.icon_picker, |this| {
+                this.child(self.render_icon_picker(page, cx))
             })
             .child(
                 Input::new(&self.title_input)
@@ -246,10 +272,30 @@ fn paragraph(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
-fn child_page_card(page: &PageMeta, cx: &mut Context<Workspace>) -> AnyElement {
+/// Lista de páginas com um título pequeno; vazia, não aparece.
+fn page_list(label: &'static str, pages: Vec<AnyElement>) -> impl IntoElement {
+    v_flex().gap_1().when(!pages.is_empty(), |this| {
+        this.child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color(TEXT_FAINT))
+                .pb_1()
+                .child(label),
+        )
+        .children(pages)
+    })
+}
+
+fn child_page_card(
+    prefix: &'static str,
+    page: &PageMeta,
+    cx: &mut Context<Workspace>,
+) -> AnyElement {
     let id = page.id;
     h_flex()
-        .id(SharedString::from(format!("child-{id}")))
+        .id(SharedString::from(format!("{prefix}-{id}")))
+        .test_support()
         .gap_2()
         .px_2()
         .py_1p5()

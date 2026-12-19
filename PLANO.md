@@ -124,10 +124,10 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Anexos genéricos (PDF, zip) como bloco de arquivo.
 
 ### Fase 5 — Organização e busca (≈1 semana)
-- [ ] Busca global FTS5 (texto + código), com destaque dos termos.
-- [ ] Links entre páginas (`[[` ou `@`) e backlinks.
-- [ ] Favoritos, páginas recentes, ícone e capa da página.
-- [ ] Templates de documentação (ex.: README, ADR, runbook, guia de API).
+- [x] Busca global FTS5 (texto + código), com destaque dos termos. *(na command palette)*
+- [x] Links entre páginas (`[[`) e backlinks ("Mencionada em").
+- [x] Favoritos, páginas recentes, ícone e capa da página.
+- [x] Templates de documentação (ex.: README, ADR, runbook, guia de API).
 
 ### Fase 6 — Import/Export (≈1 semana)
 - [ ] Exportar página/árvore para **Markdown + pasta de imagens**, **HTML estático** e **PDF**.
@@ -174,8 +174,8 @@ Nada de copiar código ou assets proprietários.
 
 ## 7. Próximos passos imediatos
 
-Fases 0 a 4 concluídas (o bloco toggle e o nome de arquivo em código ficaram
+Fases 0 a 5 concluídas (o bloco toggle e o nome de arquivo em código ficaram
 para depois). Próximos:
 
-1. Fase 5: busca global, links entre páginas, recentes, ícone/capa, templates.
+1. Fase 6: exportar (Markdown + imagens, HTML, PDF) e importar (Markdown, Notion).
 2. Repositório remoto, para a CI rodar.
