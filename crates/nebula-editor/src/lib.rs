@@ -36,4 +36,12 @@ pub fn init(cx: &mut gpui_kit::App) {
         gpui_kit::KeyBinding::new("tab", IndentBlocks, selection),
         gpui_kit::KeyBinding::new("shift-tab", OutdentBlocks, selection),
     ]);
+    // No Linux o gpui-component só liga o refazer ao Ctrl+Y; Ctrl+Shift+Z
+    // também é o costume por lá.
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([gpui_kit::KeyBinding::new(
+        "ctrl-shift-z",
+        gpui_kit::component::input::Redo,
+        Some(EDITOR_CONTEXT),
+    )]);
 }
