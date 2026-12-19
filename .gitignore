@@ -1,10 +1,48 @@
+# Build do Rust
 /target
 **/*.rs.bk
-.DS_Store
-# Workspaces locais de desenvolvimento
-*.nebula
-*.nebula-wal
-*.nebula-shm
+*.profraw
+*.profdata
 
 # Instaladores gerados pelos scripts
 /dist
+
+# Workspaces locais de desenvolvimento (NEBULA_WORKSPACE=./algo.nebula)
+*.nebula
+*.nebula-wal
+*.nebula-shm
+*.nebula-journal
+# ...e os arquivos que eles guardam ao lado, em assets/ (subpastas de 2
+# letras do hash e as miniaturas). Os ícones e fontes do app ficam.
+/assets/[0-9a-f][0-9a-f]/
+/assets/thumbs/
+# Exportações feitas durante testes manuais
+/export/
+/exports/
+
+# Segredos e credenciais (assinatura do macOS, tokens)
+.env
+.env.*
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+*.keychain
+*.keychain-db
+*.pem
+*.key
+
+# Sistema e editores
+.DS_Store
+._*
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
+
+# Configurações locais do Claude Code
+.claude/settings.local.json
+
+# Logs
+*.log
