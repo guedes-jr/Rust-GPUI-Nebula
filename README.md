@@ -88,3 +88,10 @@ pelos secrets descritos no arquivo).
 | Ir para a aba 1…9 (9 = última) | ⌘1…⌘9 | Alt+1…Alt+9 |
 | Abrir página em nova aba | ⌘+clique | Ctrl+clique |
 | Sair | ⌘Q | Ctrl+Q |
+
+## Licença
+
+Código sob a [licença MIT](LICENSE). As fontes incluídas em `assets/fonts/`
+(Inter e JetBrains Mono) usam a SIL Open Font License, e os ícones em
+`assets/icons/` vêm do [Lucide](https://lucide.dev) (licença ISC); os textos
+estão ao lado de cada um.
