@@ -3197,7 +3197,7 @@ pub(crate) mod tests {
             [(BlockKind::Divider, 0, String::new()), p("depois")]
         );
         // Backspace no começo do bloco depois da divisória apaga a divisória.
-        type_keys(cx, window, &["[home]", "[cmd-left]", "[backspace]"]);
+        type_keys(cx, window, &["[home]", "[home]", "[backspace]"]);
         assert_eq!(blocks(cx, &editor), [p("depois")]);
     }
 
@@ -3211,7 +3211,7 @@ pub(crate) mod tests {
         );
         type_keys(cx, window, &["[shift-tab]"]);
         assert_eq!(blocks(cx, &editor)[1].1, 0);
-        type_keys(cx, window, &["[tab]", "[cmd-left]", "[backspace]"]);
+        type_keys(cx, window, &["[tab]", "[home]", "[backspace]"]);
         assert_eq!(
             blocks(cx, &editor)[1],
             (BlockKind::Paragraph, 1, "filho".into()),
@@ -3232,11 +3232,11 @@ pub(crate) mod tests {
         let (window, editor) = open(cx, PageDoc::new());
         type_keys(cx, window, &["abc", "[enter]", "def"]);
         assert_eq!(blocks(cx, &editor), [p("abc"), p("def")]);
-        type_keys(cx, window, &["[cmd-z]"]);
+        type_keys(cx, window, &["[secondary-z]"]);
         assert_eq!(blocks(cx, &editor), [p("abc"), p("")]);
-        type_keys(cx, window, &["[cmd-z]"]);
+        type_keys(cx, window, &["[secondary-z]"]);
         assert_eq!(blocks(cx, &editor), [p("abc")]);
-        type_keys(cx, window, &["[cmd-shift-z]"]);
+        type_keys(cx, window, &["[secondary-shift-z]"]);
         assert_eq!(blocks(cx, &editor), [p("abc"), p("")]);
     }
 
@@ -3440,7 +3440,7 @@ pub(crate) mod tests {
         // De novo desliga; ⌘Z desfaz.
         type_keys(cx, window, &["[cmd-b]"]);
         assert!(!spans_of(cx, &editor)[0].marks.bold);
-        type_keys(cx, window, &["[cmd-z]"]);
+        type_keys(cx, window, &["[secondary-z]"]);
         assert!(spans_of(cx, &editor)[0].marks.bold);
     }
 
@@ -3593,7 +3593,7 @@ pub(crate) mod tests {
             [(0, "B"), (0, "C"), (0, "A"), (1, "A1")].map(|(i, t)| (i, t.to_string()))
         );
         // ⌘Z desfaz o arrasto.
-        type_keys(cx, window, &["[cmd-z]"]);
+        type_keys(cx, window, &["[secondary-z]"]);
         assert_eq!(blocks(cx, &editor)[0].2, "A");
     }
 
@@ -3617,7 +3617,7 @@ pub(crate) mod tests {
             cx,
             "## Instalar\n- rode `cargo build`\n- [x] pronto\n```sh\nls -la\n```",
         );
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         assert_eq!(
             blocks(cx, &editor),
             [
@@ -3641,7 +3641,7 @@ pub(crate) mod tests {
             type_keys(cx, window, &["[left]"]);
         }
         set_clipboard(cx, "um\n- dois\ntrês");
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         assert_eq!(
             blocks(cx, &editor),
             [
@@ -3652,7 +3652,7 @@ pub(crate) mod tests {
         );
         // Uma linha só continua colando dentro do bloco.
         set_clipboard(cx, "X");
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         assert_eq!(blocks(cx, &editor)[2], p("trêsXdepois"));
     }
 
@@ -3668,14 +3668,14 @@ pub(crate) mod tests {
             |cx: &mut TestAppContext| editor.read_with(cx, |editor, _| editor.selected_rows());
         type_keys(cx, window, &["[escape]"]);
         assert_eq!(selection(cx), Some(0..=0));
-        type_keys(cx, window, &["[shift-down]", "[cmd-c]"]);
+        type_keys(cx, window, &["[shift-down]", "[secondary-c]"]);
         assert_eq!(selection(cx), Some(0..=1));
         assert_eq!(clipboard(cx), "# Título\n- um");
 
         type_keys(cx, window, &["[backspace]"]);
         assert_eq!(blocks(cx, &editor), [(BlockKind::Bullet, 0, "dois".into())]);
         assert_eq!(selection(cx), None);
-        type_keys(cx, window, &["[cmd-z]"]);
+        type_keys(cx, window, &["[secondary-z]"]);
         assert_eq!(blocks(cx, &editor).len(), 3, "⌘Z devolve os blocos");
     }
 
@@ -3687,18 +3687,18 @@ pub(crate) mod tests {
             (BlockKind::Paragraph, 0, "três"),
         ]);
         let (window, editor) = open(cx, doc);
-        type_keys(cx, window, &["[cmd-a]"]);
+        type_keys(cx, window, &["[secondary-a]"]);
         assert_eq!(
             editor.read_with(cx, |editor, _| editor.selected_rows()),
             None,
             "1º ⌘A: o texto"
         );
-        type_keys(cx, window, &["[cmd-a]"]);
+        type_keys(cx, window, &["[secondary-a]"]);
         assert_eq!(
             editor.read_with(cx, |editor, _| editor.selected_rows()),
             Some(0..=2)
         );
-        type_keys(cx, window, &["[cmd-x]"]);
+        type_keys(cx, window, &["[secondary-x]"]);
         assert_eq!(clipboard(cx), "um\ndois\ntrês");
         assert_eq!(blocks(cx, &editor), [p("")]);
     }
@@ -3931,7 +3931,7 @@ pub(crate) mod tests {
             [(BlockKind::Code, 0, "let x = 1;\nlet y = 2;".into())]
         );
         // ⌘Enter sai do código para um parágrafo novo.
-        type_keys(cx, window, &["[cmd-enter]", "depois"]);
+        type_keys(cx, window, &["[secondary-enter]", "depois"]);
         assert_eq!(blocks(cx, &editor)[1], p("depois"));
     }
 
@@ -3951,7 +3951,7 @@ pub(crate) mod tests {
             cx,
             "fn main() {\n    let mut total = 0;\n    println!(\"{total}\");\n}",
         );
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         assert_eq!(
             blocks(cx, &editor).len(),
             1,
@@ -3964,7 +3964,7 @@ pub(crate) mod tests {
     async fn pasting_code_into_a_paragraph_makes_a_code_block(cx: &mut TestAppContext) {
         let (window, editor) = open(cx, PageDoc::new());
         set_clipboard(cx, "def soma(a, b):\n    return a + b\n\nprint(soma(1, 2))");
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         assert_eq!(
             blocks(cx, &editor),
             [(

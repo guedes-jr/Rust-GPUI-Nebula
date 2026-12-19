@@ -686,7 +686,7 @@ mod tests {
                 bytes,
             )))
         });
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         assert_eq!(kinds(cx, &editor), [BlockKind::Image, BlockKind::Paragraph]);
         let (block, path) = editor.read_with(cx, |editor, _| {
             let block = editor.doc().blocks()[0].clone();
@@ -756,7 +756,7 @@ mod tests {
                 png(8, 8),
             )))
         });
-        type_keys(cx, window, &["[cmd-v]", "[backspace]"]);
+        type_keys(cx, window, &["[secondary-v]", "[backspace]"]);
         assert_eq!(
             kinds(cx, &editor).len(),
             2,
@@ -779,7 +779,7 @@ mod tests {
                 png(8, 8),
             )))
         });
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             window.click(("image", 0usize), cx);
@@ -804,7 +804,7 @@ mod tests {
                 png(3000, 300),
             )))
         });
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         let asset = editor.read_with(cx, |editor, _| editor.doc().blocks()[0].asset.clone());
         cx.run_until_parked();
         let ready = editor.read_with(cx, |editor, _| match editor.thumbnails.get(&asset) {
@@ -833,7 +833,7 @@ mod tests {
                 png(40, 20),
             )))
         });
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         let id = editor.read_with(cx, |editor, _| editor.doc().blocks()[0].id);
         editor.update(cx, |editor, _| editor.doc.set_image_width(id, 0.4).ok());
         editor.update(cx, |editor, cx| {
@@ -871,7 +871,7 @@ mod tests {
                 png(80, 40),
             )))
         });
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
             let bounds = window.find(("image-box", 0usize)).bounds();

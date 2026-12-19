@@ -1434,7 +1434,7 @@ mod tests {
         let (window, workspace) = open(cx);
         bind_palette_keys(cx);
         type_in_palette(cx, window, &["cmd-k"], "snippets");
-        press(cx, window, "cmd-enter");
+        press(cx, window, "secondary-enter");
         let (routes, active) = routes(cx, &workspace);
         assert_eq!((routes.len(), active), (2, 1));
     }

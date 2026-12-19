@@ -466,7 +466,7 @@ mod tests {
         assert_eq!(grid.len(), 4, "{grid:?}");
         assert_eq!(grid[3][0], "novo");
         // ⌘Z desfaz pelo documento e as células acompanham.
-        type_keys(cx, window, &["[cmd-z]"]);
+        type_keys(cx, window, &["[secondary-z]"]);
         assert_ne!(
             cells(cx, &editor).get(3).map(|row| row[0].clone()),
             Some("novo".into())
@@ -532,7 +532,7 @@ mod tests {
                 "| Nome | Papel |\n| --- | --- |\n| Ana | dev |".into(),
             ))
         });
-        type_keys(cx, window, &["[cmd-v]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
         assert_eq!(cells(cx, &editor), [["Nome", "Papel"], ["Ana", "dev"]]);
     }
 }
