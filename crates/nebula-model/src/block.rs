@@ -323,6 +323,10 @@ impl PageDoc {
         };
         let search = format!("{mod_key}K busca páginas e comandos; {mod_key}T abre uma aba nova");
         let undo = format!("{mod_key}Z desfaz e {mod_key}⇧Z refaz, inclusive mudanças de bloco");
+        let format = format!(
+            "Selecione texto para negrito, itálico, código, tachado ou link \
+             ({mod_key}B {mod_key}I {mod_key}E {mod_key}K)"
+        );
         let doc = Self::with_blocks(&[
             (
                 Paragraph,
@@ -332,11 +336,7 @@ impl PageDoc {
             ),
             (Heading2, 0, "Escrevendo"),
             (Bullet, 0, "Digite / para escolher o tipo de bloco"),
-            (
-                Bullet,
-                0,
-                "Selecione texto para negrito, itálico, código, tachado ou link (⌘B ⌘I ⌘E ⌘K)",
-            ),
+            (Bullet, 0, format.as_str()),
             (Bullet, 0, "# , ## ou ### seguidos de espaço viram títulos"),
             (Bullet, 0, "- vira lista, 1. lista numerada e [] tarefa"),
             (

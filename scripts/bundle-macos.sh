@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Gera dist/Nebula.app e dist/Nebula-<versão>.dmg.
+# Gera dist/Nebula.app e dist/Nebula-<versão>.dmg, universal (Apple Silicon e
+# Intel). NEBULA_UNIVERSAL=0 compila só para a arquitetura desta máquina, mais
+# rápido para testar.
 #
 # Assinatura e notarização são opcionais:
 #   NEBULA_SIGN_IDENTITY="Developer ID Application: Nome (TEAMID)"  assina o app
@@ -15,13 +17,31 @@ DIST=dist
 APP="$DIST/Nebula.app"
 DMG="$DIST/Nebula-$VERSION.dmg"
 
-echo "› build release ($VERSION)"
-cargo build --release -p nebula-app
+# O mesmo mínimo do Info.plist, nas duas arquiteturas.
+export MACOSX_DEPLOYMENT_TARGET=11.0
+
+if [[ "${NEBULA_UNIVERSAL:-1}" == "1" ]]; then
+  TARGETS=(aarch64-apple-darwin x86_64-apple-darwin)
+  rustup target add "${TARGETS[@]}" >/dev/null
+  BINARIES=()
+  for target in "${TARGETS[@]}"; do
+    echo "› build release ($VERSION, $target)"
+    cargo build --release -p nebula-app --target "$target"
+    BINARIES+=("target/$target/release/nebula")
+  done
+  BINARY=$(mktemp -d)/nebula
+  lipo -create "${BINARIES[@]}" -output "$BINARY"
+else
+  echo "› build release ($VERSION, só $(uname -m))"
+  cargo build --release -p nebula-app
+  BINARY=target/release/nebula
+fi
 
 echo "› montando $APP"
 rm -rf "$APP" "$DMG"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp target/release/nebula "$APP/Contents/MacOS/nebula"
+cp "$BINARY" "$APP/Contents/MacOS/nebula"
+lipo -info "$APP/Contents/MacOS/nebula"
 
 # Ícone: o PNG de 1024px vira um .icns com todos os tamanhos.
 ICONSET=$(mktemp -d)/Nebula.iconset

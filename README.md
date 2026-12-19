@@ -23,9 +23,13 @@ com o hash do conteúdo como nome.
 ## Instaladores
 
 ```sh
-./scripts/bundle-macos.sh   # dist/Nebula.app e dist/Nebula-<versão>.dmg
+./scripts/bundle-macos.sh   # dist/Nebula.app e dist/Nebula-<versão>.dmg (universal)
 ./scripts/bundle-linux.sh   # dist/nebula_<versão>_<arq>.deb e, com o appimagetool, o AppImage
 ```
+
+O app do macOS é universal: roda em Apple Silicon e Intel (macOS 11 ou mais
+novo). Para um build rápido só da arquitetura desta máquina, use
+`NEBULA_UNIVERSAL=0 ./scripts/bundle-macos.sh`.
 
 No macOS, sem configuração o app recebe uma assinatura ad hoc (abre na máquina
 que o gerou; em outras, o Gatekeeper pede "Abrir" com o botão direito). Para
