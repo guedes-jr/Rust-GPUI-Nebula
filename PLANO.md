@@ -110,11 +110,11 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Undo/redo via Loro.
 
 ### Fase 3 — Code blocks de primeira classe (≈1–2 semanas)
-- [ ] Bloco de código com editor real: highlight tree-sitter, numeração de linhas, indentação automática.
-- [ ] Seletor de linguagem (com detecção automática ao colar) e nome de arquivo opcional.
-- [ ] Botão copiar, quebra de linha on/off, colapsar blocos longos.
-- [ ] Colar código vindo do VS Code/terminal mantendo a indentação.
-- [ ] Linguagens iniciais: Rust, Python, TS/JS, Go, Bash, SQL, JSON, YAML, TOML, HTML/CSS, Dockerfile.
+- [x] Bloco de código com editor real: highlight tree-sitter, numeração de linhas, indentação automática.
+- [x] Seletor de linguagem (com detecção automática ao colar). *(nome de arquivo opcional fica para depois)*
+- [x] Botão copiar, quebra de linha on/off, colapsar blocos longos.
+- [x] Colar código vindo do VS Code/terminal mantendo a indentação.
+- [x] Linguagens iniciais: Rust, Python, TS/JS, Go, Bash, SQL, JSON, YAML, TOML, HTML/CSS, Dockerfile. *(Dockerfile sem gramática: detecta, mas mostra sem cores)*
 
 ### Fase 4 — Imagens e arquivos (≈1–2 semanas)
 - [ ] Colar imagem da área de transferência (prints de tela) → cria o bloco de imagem na hora.
@@ -174,7 +174,8 @@ Nada de copiar código ou assets proprietários.
 
 ## 7. Próximos passos imediatos
 
-Fases 0, 1 e 2 concluídas (o bloco toggle ficou para depois). Próximos:
+Fases 0 a 3 concluídas (o bloco toggle e o nome de arquivo em código ficaram
+para depois). Próximos:
 
-1. Fase 3: blocos de código com highlight tree-sitter, seletor de linguagem e copiar.
+1. Fase 4: imagens e arquivos.
 2. Repositório remoto, para a CI rodar.

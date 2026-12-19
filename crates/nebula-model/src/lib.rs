@@ -6,6 +6,7 @@
 //! A persistência fica no crate `nebula-storage`.
 
 mod block;
+pub mod code;
 pub mod fuzzy;
 pub mod markdown;
 mod marks;

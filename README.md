@@ -57,6 +57,7 @@ O workspace fica em `~/Library/Application Support/Nebula/` (macOS) ou
 | Link no texto selecionado | ⌘K | Ctrl+K |
 | Selecionar o bloco / estender | Esc, ⇧↑ ⇧↓ | Esc, Shift+↑ Shift+↓ |
 | Selecionar todos os blocos | ⌘A duas vezes | Ctrl+A duas vezes |
+| Sair de um bloco de código | ⌘Enter | Ctrl+Enter |
 | Nova página | ⌘N | Ctrl+N |
 | Mostrar/ocultar sidebar | ⌘\ | Ctrl+\ |
 | Voltar / avançar | ⌘[ / ⌘] | Alt+← / Alt+→ |

@@ -150,6 +150,8 @@ pub struct Block {
     pub lang: String,
     /// Trechos formatados do texto (negrito, links…), em ordem.
     pub spans: Vec<Span>,
+    /// Código: quebrar linhas longas em vez de rolar para o lado.
+    pub wrap: bool,
 }
 
 /// Erros do documento.
@@ -444,6 +446,10 @@ impl PageDoc {
             checked,
             lang: string("lang").unwrap_or_default(),
             spans,
+            wrap: matches!(
+                map.get("wrap"),
+                Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+            ),
         })
     }
 
@@ -589,6 +595,13 @@ impl PageDoc {
     pub fn set_checked(&mut self, id: BlockId, checked: bool) -> DocResult<()> {
         let (_, map) = self.map_of(id)?;
         map.insert("checked", checked)?;
+        self.commit();
+        Ok(())
+    }
+
+    pub fn set_wrap(&mut self, id: BlockId, wrap: bool) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("wrap", wrap)?;
         self.commit();
         Ok(())
     }

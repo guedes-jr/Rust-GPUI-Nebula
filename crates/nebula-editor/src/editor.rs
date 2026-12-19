@@ -1,15 +1,19 @@
-use std::{collections::HashMap, ops::RangeInclusive};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::RangeInclusive,
+    time::Duration,
+};
 
 use gpui_kit::{
     AnyElement, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _,
-    Window,
+    KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
+    TestSupportExt as _, Window,
     component::{
         Icon, IconName, Sizable, h_flex,
         input::{
-            Backspace, Enter, Escape, Indent, IndentInline, Input, InputEvent, InputState,
+            Backspace, Editor, Enter, Escape, Indent, IndentInline, Input, InputEvent, InputState,
             MoveDown, MoveLeft, MoveRight, MoveUp, Outdent, OutdentInline, Paste, Redo, SelectAll,
-            Textarea, TextareaState, Undo,
+            Textarea, Undo,
         },
         v_flex,
     },
@@ -18,16 +22,24 @@ use gpui_kit::{
     px,
 };
 use nebula_model::{
-    Block, BlockId, BlockKind, Mark, PageDoc, covers, inline_shortcut,
-    markdown::{parse_markdown, to_markdown},
+    Block, BlockId, BlockKind, Mark, PageDoc,
+    code::{LANGUAGES, detect_language, language_label},
+    covers, inline_shortcut,
+    markdown::{parse_pasted, to_markdown},
     markdown_shortcut,
 };
 use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
 
 use crate::{
+    field::Field,
     format::{self, EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike},
     slash::{self, SlashItem},
 };
+
+/// Linhas que um bloco de código mostra recolhido.
+const CODE_COLLAPSED_LINES: usize = 20;
+/// Altura de uma linha de código.
+const CODE_LINE_HEIGHT: f32 = 21.;
 
 /// Faixa à esquerda dos blocos onde fica a alça de arrastar.
 const HANDLE_GUTTER: f32 = 28.;
@@ -63,8 +75,6 @@ impl Render for DraggedBlock {
 const INDENT_WIDTH: f32 = 24.;
 /// Padding horizontal que o campo de texto mantém no tamanho XSmall.
 const TEXTAREA_INSET: f32 = 4.;
-/// Linhas máximas de um bloco (na prática, sem limite).
-const MAX_ROWS: usize = 100_000;
 
 /// O que o editor avisa a quem o hospeda.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,7 +93,10 @@ pub enum EditorEvent {
 
 struct Row {
     block: Block,
-    input: Entity<TextareaState>,
+    input: Field,
+    /// Linhas visuais na última vez que o editor desenhou (código muda de
+    /// altura quando elas mudam).
+    drawn_rows: usize,
     _subscriptions: [Subscription; 2],
 }
 
@@ -113,6 +126,13 @@ pub struct PageEditor {
     pending_focus: Option<(BlockId, usize)>,
     /// Foco do próprio editor, para os atalhos da seleção de blocos.
     focus_handle: FocusHandle,
+    /// Bloco de código com o seletor de linguagem aberto.
+    language_picker: Option<BlockId>,
+    /// Bloco de código copiado há pouco ("Copiado" no botão).
+    copied: Option<BlockId>,
+    copied_reset: Option<Task<()>>,
+    /// Blocos de código longos abertos por inteiro.
+    expanded_code: HashSet<BlockId>,
 }
 
 /// Slash menu aberto num bloco.
@@ -139,6 +159,10 @@ impl PageEditor {
             block_selection: None,
             pending_focus: None,
             focus_handle: cx.focus_handle(),
+            language_picker: None,
+            copied: None,
+            copied_reset: None,
+            expanded_code: HashSet::new(),
         };
         this.sync(window, cx);
         this
@@ -190,21 +214,26 @@ impl PageEditor {
         let blocks = self.doc.blocks();
         let mut rows = Vec::with_capacity(blocks.len());
         for block in blocks {
-            let row = match old.remove(&block.id) {
+            // Virar código (ou deixar de ser) troca o tipo de campo.
+            let reusable = old
+                .remove(&block.id)
+                .filter(|row| row.input.is_code() == (block.kind == BlockKind::Code));
+            let row = match reusable {
                 Some(mut row) => {
-                    if row.input.read(cx).value().as_ref() != block.text {
-                        let text = block.text.clone();
-                        row.input
-                            .update(cx, |input, cx| input.set_value(text, window, cx));
+                    if row.input.value(cx).as_ref() != block.text {
+                        row.input.set_value(block.text.clone(), window, cx);
                     }
-                    let decorations = format::decorations(&block.spans);
                     row.input
-                        .update(cx, |input, cx| input.set_decorations(decorations, cx));
+                        .set_decorations(format::decorations(&block.spans), cx);
                     if row.block.kind != block.kind {
                         let placeholder = placeholder(block.kind, self.focused == Some(block.id));
-                        row.input.update(cx, |input, cx| {
-                            input.set_placeholder(placeholder, window, cx)
-                        });
+                        row.input.set_placeholder(placeholder, window, cx);
+                    }
+                    if row.block.lang != block.lang {
+                        row.input.set_language(&block.lang, cx);
+                    }
+                    if row.block.wrap != block.wrap {
+                        row.input.set_soft_wrap(block.wrap, window, cx);
                     }
                     row.block = block;
                     row
@@ -221,41 +250,43 @@ impl PageEditor {
     }
 
     fn make_row(block: Block, window: &mut Window, cx: &mut Context<Self>) -> Row {
-        let text = block.text.clone();
-        let kind = block.kind;
-        let input = cx.new(|cx| {
-            let mut state = TextareaState::new(window, cx)
-                .auto_grow(1, MAX_ROWS)
-                .soft_wrap(true)
-                .placeholder(placeholder(kind, false));
-            state.set_value(text, window, cx);
-            state.set_decorations(format::decorations(&block.spans), cx);
-            state
-        });
+        let input = Field::new(&block, placeholder(block.kind, false), window, cx);
         let id = block.id;
-        let events = cx.subscribe_in(&input, window, move |this, input, event, window, cx| {
-            this.on_input_event(id, input, event, window, cx)
-        });
-        // O campo avisa quando a seleção ou o cursor mudam.
-        let observe = cx.observe(&input, move |this, _, cx| this.selection_changed(id, cx));
+        // O campo avisa as edições e, ao notificar, que a seleção ou o cursor mudaram.
+        let subscriptions = match &input {
+            Field::Text(state) => [
+                cx.subscribe_in(state, window, move |this, _, event, window, cx| {
+                    this.on_input_event(id, event, window, cx)
+                }),
+                cx.observe(state, move |this, _, cx| this.selection_changed(id, cx)),
+            ],
+            Field::Code(state) => [
+                cx.subscribe_in(state, window, move |this, _, event, window, cx| {
+                    this.on_input_event(id, event, window, cx)
+                }),
+                cx.observe(state, move |this, _, cx| this.selection_changed(id, cx)),
+            ],
+        };
         Row {
             block,
             input,
-            _subscriptions: [events, observe],
+            drawn_rows: 0,
+            _subscriptions: subscriptions,
         }
     }
 
     fn on_input_event(
         &mut self,
         id: BlockId,
-        input: &Entity<TextareaState>,
         event: &InputEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
             InputEvent::Change => {
-                let value = input.read(cx).value().to_string();
+                let Some(value) = self.row(id).map(|row| row.input.value(cx).to_string()) else {
+                    return;
+                };
                 self.text_changed(id, value, window, cx);
             }
             InputEvent::Focus => {
@@ -292,8 +323,7 @@ impl PageEditor {
     ) {
         if let Some(row) = self.row(id) {
             let text = placeholder(row.block.kind, focused);
-            row.input
-                .update(cx, |input, cx| input.set_placeholder(text, window, cx));
+            row.input.set_placeholder(text, window, cx);
         }
     }
 
@@ -350,7 +380,18 @@ impl PageEditor {
             return;
         }
 
-        let cursor = self.rows[index].input.read(cx).cursor();
+        let cursor = self.rows[index].input.cursor(cx);
+        // Código colado num bloco vazio sem linguagem: tenta descobrir qual é.
+        if self.rows[index].block.kind == BlockKind::Code
+            && self.rows[index].block.lang.is_empty()
+            && self.rows[index].block.text.is_empty()
+            && value.contains('\n')
+            && let Some(language) = detect_language(&value)
+        {
+            self.doc.set_lang(id, language).ok();
+            self.rows[index].block.lang = language.to_string();
+            self.rows[index].input.set_language(language, cx);
+        }
         // Atalhos inline: **negrito**, *itálico*, `código`, ~~tachado~~.
         if self.rows[index].block.kind != BlockKind::Code
             && let Some(shortcut) = inline_shortcut(&value, cursor)
@@ -394,9 +435,7 @@ impl PageEditor {
         };
         if self.rows[index].block.spans != spans {
             let decorations = format::decorations(&spans);
-            self.rows[index]
-                .input
-                .update(cx, |input, cx| input.set_decorations(decorations, cx));
+            self.rows[index].input.set_decorations(decorations, cx);
             self.rows[index].block.spans = spans;
         }
     }
@@ -404,13 +443,22 @@ impl PageEditor {
     /// A seleção ou o cursor do campo mudaram: atualiza a barra de formatação
     /// e o aviso de link.
     fn selection_changed(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        if let Some(index) = self.row_index(id)
+            && self.rows[index].input.is_code()
+        {
+            let rows = self.rows[index].input.display_rows(cx);
+            if rows != self.rows[index].drawn_rows {
+                self.rows[index].drawn_rows = rows;
+                cx.notify();
+            }
+        }
         if self.focused != Some(id) || self.link_edit.is_some() {
             return;
         }
         let Some(row) = self.row(id) else {
             return;
         };
-        let range = row.input.read(cx).selected_range();
+        let range = row.input.selected_range(cx);
         let selection =
             (!range.is_empty() && row.block.kind != BlockKind::Code).then(|| (id, range.clone()));
         let cursor_link = if range.is_empty() {
@@ -434,6 +482,204 @@ impl PageEditor {
         }
     }
 
+    // Blocos de código
+
+    fn paragraph_after(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        self.doc.checkpoint();
+        if let Ok(new) = self.doc.insert_after(id, BlockKind::Paragraph, "") {
+            self.doc.checkpoint();
+            self.sync(window, cx);
+            self.focus_block(new, Some(0), window, cx);
+            self.changed(cx);
+        }
+    }
+
+    fn set_code_language(&mut self, id: BlockId, language: &str, cx: &mut Context<Self>) {
+        self.language_picker = None;
+        if self.doc.set_lang(id, language).is_ok()
+            && let Some(index) = self.row_index(id)
+        {
+            self.rows[index].block.lang = language.to_string();
+            self.rows[index].input.set_language(language, cx);
+            self.changed(cx);
+        }
+    }
+
+    fn toggle_code_wrap(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.row_index(id) else {
+            return;
+        };
+        let wrap = !self.rows[index].block.wrap;
+        if self.doc.set_wrap(id, wrap).is_ok() {
+            self.rows[index].block.wrap = wrap;
+            self.rows[index].input.set_soft_wrap(wrap, window, cx);
+            self.changed(cx);
+        }
+    }
+
+    fn copy_code(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        let Some(row) = self.row(id) else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(row.block.text.clone()));
+        self.copied = Some(id);
+        self.copied_reset = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1500))
+                .await;
+            this.update(cx, |this, cx| {
+                this.copied = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    fn toggle_code_expanded(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        if !self.expanded_code.remove(&id) {
+            self.expanded_code.insert(id);
+        }
+        cx.notify();
+    }
+
+    fn render_code_header(
+        &self,
+        index: usize,
+        block: &Block,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let id = block.id;
+        let button = |name: &'static str| {
+            h_flex()
+                .id((name, index))
+                .test_support()
+                .h(px(22.))
+                .px_1p5()
+                .gap_1()
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(color(TEXT_MUTED))
+                .hover(|style| style.bg(color(BG_HOVER)).text_color(color(TEXT_PRIMARY)))
+        };
+        let copied = self.copied == Some(id);
+        h_flex()
+            .px_2()
+            .py_1()
+            .gap_1()
+            .border_b_1()
+            .border_color(color(BORDER_SUBTLE))
+            .text_xs()
+            .child(
+                button("code-language")
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.language_picker = (this.language_picker != Some(id)).then_some(id);
+                            cx.notify();
+                        }),
+                    )
+                    .child(div().size(px(8.)).rounded_full().bg(accent_gradient()))
+                    .child(language_label(&block.lang).to_string())
+                    .child(Icon::new(IconName::ChevronDown).xsmall()),
+            )
+            .child(div().flex_1())
+            .child(
+                button("code-wrap")
+                    .when(block.wrap, |this| this.text_color(color(TEXT_PRIMARY)))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.toggle_code_wrap(id, window, cx);
+                        }),
+                    )
+                    .child(if block.wrap {
+                        "Sem quebra"
+                    } else {
+                        "Quebrar linhas"
+                    }),
+            )
+            .child(
+                button("code-copy")
+                    .when(copied, |this| this.text_color(color(SUCCESS)))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.copy_code(id, cx);
+                        }),
+                    )
+                    .child(
+                        Icon::new(if copied {
+                            IconName::Check
+                        } else {
+                            IconName::Copy
+                        })
+                        .xsmall(),
+                    )
+                    .child(if copied { "Copiado" } else { "Copiar" }),
+            )
+    }
+
+    fn render_language_picker(
+        &self,
+        id: BlockId,
+        current: &str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let items: Vec<AnyElement> = LANGUAGES
+            .iter()
+            .enumerate()
+            .map(|(index, language)| {
+                let active = language.id == nebula_model::code::normalize_language(current);
+                let lang = language.id;
+                div()
+                    .id(("language-item", index))
+                    .test_support()
+                    .px_2()
+                    .py_1()
+                    .rounded_md()
+                    .text_sm()
+                    .cursor_pointer()
+                    .text_color(color(if active { TEXT_PRIMARY } else { TEXT_SECONDARY }))
+                    .when(active, |this| this.bg(accent_gradient_alpha(0.18)))
+                    .hover(|style| style.bg(color(BG_HOVER)))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.set_code_language(id, lang, cx);
+                        }),
+                    )
+                    .child(language.label)
+                    .into_any_element()
+            })
+            .collect();
+        gpui_kit::deferred(
+            v_flex()
+                .id("language-picker")
+                .test_support()
+                .absolute()
+                .top(px(30.))
+                .left(px(4.))
+                .w(px(180.))
+                .max_h(px(300.))
+                .overflow_y_scroll()
+                .p_1()
+                .rounded_lg()
+                .border_1()
+                .border_color(color(BORDER))
+                .bg(color(BG_ELEVATED))
+                .shadow_lg()
+                .occlude()
+                .font_family(nebula_theme::UI_FONT)
+                .children(items),
+        )
+        .with_priority(1)
+    }
+
     // Colar
 
     /// Colar texto de várias linhas cria blocos (lendo Markdown). Uma linha só
@@ -454,13 +700,13 @@ impl PageEditor {
         if !pasted.trim_end().contains('\n') {
             return;
         }
-        let parsed = parse_markdown(&pasted);
+        let parsed = parse_pasted(&pasted);
         if parsed.is_empty() {
             return;
         }
         cx.stop_propagation();
         let block = row.block.clone();
-        let range = row.input.read(cx).selected_range();
+        let range = row.input.selected_range(cx);
         let Some(index) = self.row_index(id) else {
             return;
         };
@@ -711,7 +957,7 @@ impl PageEditor {
     fn current_selection(&self, cx: &Context<Self>) -> Option<(BlockId, std::ops::Range<usize>)> {
         let id = self.focused?;
         let row = self.row(id)?;
-        let range = row.input.read(cx).selected_range();
+        let range = row.input.selected_range(cx);
         (!range.is_empty()).then_some((id, range))
     }
 
@@ -781,10 +1027,8 @@ impl PageEditor {
         self.selection = None;
         if let Some(row) = self.row(edit.block) {
             let range = edit.range.clone();
-            row.input.update(cx, |input, cx| {
-                input.focus(window, cx);
-                input.set_selections(vec![(range.end..range.end, false)], cx);
-            });
+            row.input.focus(window, cx);
+            row.input.select(range.end..range.end, cx);
             self.focused = Some(edit.block);
         }
         cx.notify();
@@ -853,7 +1097,7 @@ impl PageEditor {
         let Some(row) = self.row(id) else {
             return;
         };
-        let cursor = row.input.read(cx).cursor();
+        let cursor = row.input.cursor(cx);
         let mut text = row.block.text.clone();
         let end = cursor.clamp(menu.start + 1, text.len());
         text.replace_range(menu.start..end, "");
@@ -895,10 +1139,8 @@ impl PageEditor {
         };
         let len = row.block.text.len();
         let offset = offset.unwrap_or(len).min(len);
-        row.input.update(cx, |input, cx| {
-            input.focus(window, cx);
-            input.set_selections(vec![(offset..offset, false)], cx);
-        });
+        row.input.focus(window, cx);
+        row.input.select(offset..offset, cx);
         self.focused = Some(id);
     }
 
@@ -939,6 +1181,12 @@ impl PageEditor {
             return;
         };
         let block = row.block.clone();
+        // ⌘Enter num bloco de código sai dele: um parágrafo novo logo abaixo.
+        if block.kind == BlockKind::Code && action.secondary {
+            cx.stop_propagation();
+            self.paragraph_after(id, window, cx);
+            return;
+        }
         // Shift+Enter quebra a linha dentro do bloco; em código, Enter também.
         if action.shift || action.secondary || block.kind == BlockKind::Code {
             return;
@@ -960,7 +1208,7 @@ impl PageEditor {
             return;
         }
 
-        let range = row.input.read(cx).selected_range();
+        let range = row.input.selected_range(cx);
         self.doc.checkpoint();
         if !range.is_empty() {
             let mut text = block.text.clone();
@@ -985,7 +1233,7 @@ impl PageEditor {
         let Some(row) = self.row(id) else {
             return;
         };
-        let range = row.input.read(cx).selected_range();
+        let range = row.input.selected_range(cx);
         if !range.is_empty() || range.start > 0 {
             return;
         }
@@ -1025,7 +1273,7 @@ impl PageEditor {
             return; // Tab indenta o código.
         }
         cx.stop_propagation();
-        let cursor = row.input.read(cx).selected_range().start;
+        let cursor = row.input.selected_range(cx).start;
         if self.doc.indent(id, delta).unwrap_or(false) {
             self.sync(window, cx);
             self.focus_block(id, Some(cursor), window, cx);
@@ -1053,16 +1301,7 @@ impl PageEditor {
         let Some(row) = self.row(id) else {
             return;
         };
-        let input = row.input.read(cx);
-        let cursor = input.cursor();
-        let map = input.display_map();
-        let row_of_cursor = map.offset_to_display_row(cursor, false);
-        let at_edge = if direction < 0 {
-            row_of_cursor == 0
-        } else {
-            row_of_cursor + 1 >= map.display_row_count()
-        };
-        if !at_edge || !input.selected_range().is_empty() {
+        if !row.input.cursor_at_edge(direction, cx) || !row.input.selected_range(cx).is_empty() {
             return;
         }
         self.leave_block(id, direction, window, cx);
@@ -1083,14 +1322,7 @@ impl PageEditor {
         let Some(row) = self.row(id) else {
             return;
         };
-        let input = row.input.read(cx);
-        let map = input.display_map();
-        let cursor_row = map.offset_to_display_row(input.cursor(), false);
-        let at_edge = if direction < 0 {
-            cursor_row == 0
-        } else {
-            cursor_row + 1 >= map.display_row_count()
-        };
+        let at_edge = row.input.cursor_at_edge(direction, cx);
         if !at_edge {
             return;
         }
@@ -1117,7 +1349,7 @@ impl PageEditor {
         let Some(row) = self.row(id) else {
             return;
         };
-        let range = row.input.read(cx).selected_range();
+        let range = row.input.selected_range(cx);
         let len = row.block.text.len();
         if self.slash.is_some() {
             self.slash = None;
@@ -1149,6 +1381,14 @@ impl PageEditor {
             None if direction < 0 => {
                 cx.stop_propagation();
                 cx.emit(EditorEvent::FocusTitle);
+            }
+            // ↓ no fim de um bloco de código que é o último: abre espaço abaixo.
+            None if self
+                .row(id)
+                .is_some_and(|row| row.block.kind == BlockKind::Code) =>
+            {
+                cx.stop_propagation();
+                self.paragraph_after(id, window, cx);
             }
             None => {}
         }
@@ -1349,22 +1589,42 @@ impl PageEditor {
         let row_height = style.line_height + style.space_above;
         // XSmall é o menor padding interno do campo (4px dos lados, 0 em cima e
         // embaixo); a margem negativa alinha o texto com o título da página.
-        let text = Textarea::new(&row.input)
-            .appearance(false)
-            .xsmall()
-            .p_0()
-            .w_full()
-            .text_size(px(style.size))
-            .line_height(px(style.line_height))
-            .font_weight(style.weight)
-            .text_color(color(if block.checked {
-                TEXT_FAINT
-            } else {
-                style.color
-            }))
-            .when(block.kind == BlockKind::Code, |this| {
-                this.font_family(MONO_FONT)
-            });
+        let lines = row.input.display_rows(cx).max(row.input.line_count(cx));
+        let collapsible = lines > CODE_COLLAPSED_LINES;
+        let expanded = self.expanded_code.contains(&id);
+        let text: AnyElement = match &row.input {
+            Field::Text(state) => Textarea::new(state)
+                .appearance(false)
+                .xsmall()
+                .p_0()
+                .w_full()
+                .text_size(px(style.size))
+                .line_height(px(style.line_height))
+                .font_weight(style.weight)
+                .text_color(color(if block.checked {
+                    TEXT_FAINT
+                } else {
+                    style.color
+                }))
+                .into_any_element(),
+            Field::Code(state) => {
+                let visible = if collapsible && !expanded {
+                    CODE_COLLAPSED_LINES
+                } else {
+                    lines
+                };
+                Editor::new(state)
+                    .appearance(false)
+                    .xsmall()
+                    .w_full()
+                    .h(px(visible as f32 * CODE_LINE_HEIGHT + 4.))
+                    .font_family(MONO_FONT)
+                    .text_size(px(13.))
+                    .line_height(px(CODE_LINE_HEIGHT))
+                    .text_color(color(TEXT_PRIMARY))
+                    .into_any_element()
+            }
+        };
 
         let marker: Option<AnyElement> = match block.kind {
             BlockKind::Bullet => Some(
@@ -1449,28 +1709,46 @@ impl PageEditor {
             BlockKind::Code => v_flex()
                 .flex_1()
                 .min_w_0()
+                .relative()
                 .rounded_lg()
                 .border_1()
                 .border_color(color(BORDER))
                 .bg(color(BG_SURFACE))
-                .overflow_hidden()
+                .child(self.render_code_header(index, block, cx))
                 .child(
-                    h_flex()
-                        .px_3()
-                        .py_1p5()
-                        .gap_2()
-                        .border_b_1()
-                        .border_color(color(BORDER_SUBTLE))
-                        .text_xs()
-                        .text_color(color(TEXT_MUTED))
-                        .child(div().size(px(8.)).rounded_full().bg(accent_gradient()))
-                        .child(if block.lang.is_empty() {
-                            SharedString::from("código")
-                        } else {
-                            SharedString::from(block.lang.clone())
-                        }),
+                    // O editor de código pinta um pouco além da altura pedida.
+                    div().pl_1().pr_2().py_2().overflow_hidden().child(content),
                 )
-                .child(div().px_4().py_3().child(content))
+                .when(collapsible, |this| {
+                    this.child(
+                        div()
+                            .id(("code-expand", index))
+                            .test_support()
+                            .px_3()
+                            .py_1p5()
+                            .border_t_1()
+                            .border_color(color(BORDER_SUBTLE))
+                            .text_xs()
+                            .text_color(color(TEXT_MUTED))
+                            .cursor_pointer()
+                            .hover(|style| style.text_color(color(TEXT_PRIMARY)))
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.toggle_code_expanded(id, cx);
+                                }),
+                            )
+                            .child(if expanded {
+                                "Recolher".to_string()
+                            } else {
+                                format!("Mostrar todas as {lines} linhas")
+                            }),
+                    )
+                })
+                .when(self.language_picker == Some(id), |this| {
+                    this.child(self.render_language_picker(id, &block.lang, cx))
+                })
                 .into_any_element(),
             _ => content.into_any_element(),
         };
@@ -1539,7 +1817,7 @@ impl PageEditor {
                 let Some(row) = this.row(id) else {
                     return;
                 };
-                let range = row.input.read(cx).selected_range();
+                let range = row.input.selected_range(cx);
                 if range == (0..row.block.text.len()) {
                     cx.stop_propagation();
                     let last = this.rows.len().saturating_sub(1);
@@ -2425,9 +2703,7 @@ mod tests {
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].range, 3..8);
         assert!(spans[0].marks.bold && spans[0].marks.italic);
-        let drawn = editor.read_with(cx, |editor, cx| {
-            editor.rows[0].input.read(cx).decorations().len()
-        });
+        let drawn = editor.read_with(cx, |editor, cx| editor.rows[0].input.decorations_len(cx));
         assert_eq!(drawn, 1, "o campo desenha a marca");
 
         // De novo desliga; ⌘Z desfaz.
@@ -2718,5 +2994,122 @@ mod tests {
             "c!",
             "Enter volta a editar a ponta"
         );
+    }
+
+    fn code_lang(cx: &mut TestAppContext, editor: &Entity<PageEditor>, index: usize) -> String {
+        editor.read_with(cx, |editor, _| editor.doc().blocks()[index].lang.clone())
+    }
+
+    fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: (&'static str, usize)) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    async fn code_blocks_use_the_code_editor_and_keep_newlines(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["```", "let x = 1;", "[enter]", "let y = 2;"]);
+        assert!(editor.read_with(cx, |editor, _| editor.rows[0].input.is_code()));
+        assert_eq!(
+            blocks(cx, &editor),
+            [(BlockKind::Code, 0, "let x = 1;\nlet y = 2;".into())]
+        );
+        // ⌘Enter sai do código para um parágrafo novo.
+        type_keys(cx, window, &["[cmd-enter]", "depois"]);
+        assert_eq!(blocks(cx, &editor)[1], p("depois"));
+    }
+
+    #[gpui_kit::test]
+    async fn arrow_down_at_the_end_of_a_last_code_block_adds_a_paragraph(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, "a\nb")]);
+        let (window, editor) = open(cx, doc);
+        type_keys(cx, window, &["[down]", "[down]", "fim"]);
+        assert_eq!(blocks(cx, &editor).last(), Some(&p("fim")));
+    }
+
+    #[gpui_kit::test]
+    async fn pasting_code_detects_the_language(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(cx, window, &["```"]);
+        set_clipboard(
+            cx,
+            "fn main() {\n    let mut total = 0;\n    println!(\"{total}\");\n}",
+        );
+        type_keys(cx, window, &["[cmd-v]"]);
+        assert_eq!(
+            blocks(cx, &editor).len(),
+            1,
+            "colar dentro do código não cria blocos"
+        );
+        assert_eq!(code_lang(cx, &editor, 0), "rust");
+    }
+
+    #[gpui_kit::test]
+    async fn pasting_code_into_a_paragraph_makes_a_code_block(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        set_clipboard(cx, "def soma(a, b):\n    return a + b\n\nprint(soma(1, 2))");
+        type_keys(cx, window, &["[cmd-v]"]);
+        assert_eq!(
+            blocks(cx, &editor),
+            [(
+                BlockKind::Code,
+                0,
+                "def soma(a, b):\n    return a + b\n\nprint(soma(1, 2))".into()
+            )]
+        );
+        assert_eq!(code_lang(cx, &editor, 0), "python");
+    }
+
+    #[gpui_kit::test]
+    async fn language_picker_copy_and_wrap(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, "print('oi')")]);
+        let (window, editor) = open(cx, doc);
+        click(cx, window, ("code-language", 0));
+        assert!(editor.read_with(cx, |editor, _| editor.language_picker.is_some()));
+        let python = LANGUAGES
+            .iter()
+            .position(|language| language.id == "python")
+            .unwrap();
+        click(cx, window, ("language-item", python));
+        assert_eq!(code_lang(cx, &editor, 0), "python");
+        assert!(editor.read_with(cx, |editor, _| editor.language_picker.is_none()));
+
+        click(cx, window, ("code-copy", 0));
+        assert_eq!(clipboard(cx), "print('oi')");
+        assert!(editor.read_with(cx, |editor, _| editor.copied.is_some()));
+        cx.executor().advance_clock(Duration::from_secs(2));
+        cx.run_until_parked();
+        assert!(
+            editor.read_with(cx, |editor, _| editor.copied.is_none()),
+            "o aviso some"
+        );
+
+        click(cx, window, ("code-wrap", 0));
+        assert!(editor.read_with(cx, |editor, _| editor.doc().blocks()[0].wrap));
+    }
+
+    #[gpui_kit::test]
+    async fn long_code_blocks_start_collapsed(cx: &mut TestAppContext) {
+        let code: Vec<String> = (1..=40).map(|n| format!("linha {n}")).collect();
+        let code = code.join("\n");
+        let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, code.as_str())]);
+        let (window, editor) = open(cx, doc);
+        let height = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.find(("block", 0usize)).bounds().size.height
+            })
+            .unwrap()
+        };
+        let collapsed = height(cx);
+        assert!(collapsed < px(30. * CODE_LINE_HEIGHT), "{collapsed:?}");
+        click(cx, window, ("code-expand", 0));
+        let open = height(cx);
+        assert!(open > px(40. * CODE_LINE_HEIGHT), "{open:?}");
+        assert!(editor.read_with(cx, |editor, _| !editor.expanded_code.is_empty()));
     }
 }

@@ -182,6 +182,58 @@ fn theme_json() -> serde_json::Value {
         "radius.lg": 10,
         "shadow": true,
         "colors": colors,
+        "highlight": highlight_json(),
+    })
+}
+
+/// Cores de sintaxe dos blocos de código, da mesma paleta: palavras-chave em
+/// violeta, strings em azul, funções em lavanda e comentários apagados.
+fn highlight_json() -> serde_json::Value {
+    const KEYWORD: u32 = ACCENT_VIOLET_SOFT;
+    const STRING: u32 = 0x7DD3FC;
+    const FUNCTION: u32 = 0xC4B5FD;
+    const TYPE: u32 = 0xF0ABFC;
+    const NUMBER: u32 = 0xFBBF77;
+    const PROPERTY: u32 = 0xCBD5E1;
+    const TAG: u32 = ACCENT_BLUE_SOFT;
+    let color = |value: u32| serde_json::json!({ "color": hex(value) });
+    serde_json::json!({
+        "editor.foreground": hex(TEXT_PRIMARY),
+        "editor.background": hex(BG_SURFACE),
+        "editor.active_line.background": hex_alpha(0xFFFFFF, 0.03),
+        "editor.line_number": hex(TEXT_FAINT),
+        "editor.active_line_number": hex(TEXT_MUTED),
+        "syntax": {
+            "keyword": color(KEYWORD),
+            "string": color(STRING),
+            "string.escape": color(0x67E8F9),
+            "string.regex": color(0x67E8F9),
+            "string.special": color(STRING),
+            "string.special.symbol": color(STRING),
+            "function": color(FUNCTION),
+            "function.method": color(FUNCTION),
+            "constructor": color(TYPE),
+            "type": color(TYPE),
+            "type.builtin": color(TYPE),
+            "number": color(NUMBER),
+            "boolean": color(NUMBER),
+            "constant": color(NUMBER),
+            "comment": { "color": hex(TEXT_FAINT), "font_style": "italic" },
+            "comment.doc": { "color": hex(TEXT_MUTED), "font_style": "italic" },
+            "property": color(PROPERTY),
+            "variable.special": color(KEYWORD),
+            "attribute": color(TAG),
+            "tag": color(TAG),
+            "operator": color(TEXT_SECONDARY),
+            "punctuation": color(TEXT_MUTED),
+            "punctuation.bracket": color(TEXT_MUTED),
+            "punctuation.delimiter": color(TEXT_MUTED),
+            "title": { "color": hex(KEYWORD), "font_weight": 600 },
+            "emphasis": { "font_style": "italic" },
+            "emphasis.strong": { "font_weight": 700 },
+            "text.literal": color(STRING),
+            "link_uri": color(TAG),
+        },
     })
 }
 
@@ -204,6 +256,17 @@ mod tests {
         let primary = json["colors"]["primary.background"].as_str().unwrap();
         assert!(primary.starts_with("linear-gradient("));
         assert!(primary.contains("#8B5CF6") && primary.contains("#3B82F6"));
+    }
+
+    #[test]
+    fn syntax_colors_come_from_the_palette() {
+        let config = theme_config().expect("o tema deve ser válido");
+        assert!(config.highlight.is_some(), "o tema traz cores de sintaxe");
+        let json = theme_json();
+        assert_eq!(
+            json["highlight"]["syntax"]["keyword"]["color"],
+            hex(ACCENT_VIOLET_SOFT)
+        );
     }
 
     #[test]

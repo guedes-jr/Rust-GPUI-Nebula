@@ -6,6 +6,7 @@
 //! bloco ao outro, atalhos Markdown mudam o tipo e ⌘Z desfaz pelo Loro.
 
 mod editor;
+mod field;
 mod format;
 mod slash;
 

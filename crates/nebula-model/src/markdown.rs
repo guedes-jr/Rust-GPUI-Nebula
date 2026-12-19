@@ -145,7 +145,7 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 text: code.join("\n"),
                 spans: Vec::new(),
                 checked: false,
-                lang: lang.trim().to_string(),
+                lang: crate::code::normalize_language(lang).to_string(),
             });
             continue;
         }
@@ -212,6 +212,31 @@ fn parse_line(line: &str, indent: u8) -> ParsedBlock {
         return ParsedBlock::new(BlockKind::Numbered, indent, rest);
     }
     ParsedBlock::new(BlockKind::Paragraph, 0, line)
+}
+
+/// Lê texto colado: Markdown vira blocos; código sem cercas (de um editor ou
+/// terminal) vira um bloco de código só, com a indentação intacta e a
+/// linguagem detectada.
+pub fn parse_pasted(text: &str) -> Vec<ParsedBlock> {
+    let blocks = parse_markdown(text);
+    let only_paragraphs = blocks
+        .iter()
+        .all(|block| block.kind == BlockKind::Paragraph);
+    if only_paragraphs
+        && blocks.len() > 1
+        && let Some(lang) = crate::code::detect_language(text)
+    {
+        let code = text.trim_matches('\n').trim_end();
+        return vec![ParsedBlock {
+            kind: BlockKind::Code,
+            indent: 0,
+            text: code.to_string(),
+            spans: Vec::new(),
+            checked: false,
+            lang: lang.to_string(),
+        }];
+    }
+    blocks
 }
 
 /// Texto puro e trechos formatados de uma linha com marcas Markdown.
@@ -438,6 +463,21 @@ mod tests {
             ("2 * 3 * 4 e snake_case_x".into(), vec![])
         );
         assert_eq!(parse_inline("[sem link] (x)").1, vec![]);
+    }
+
+    #[test]
+    fn pasted_code_becomes_one_code_block() {
+        let code = "fn main() {\n    let x = 1;\n    println!(\"{x}\");\n}\n";
+        let blocks = parse_pasted(code);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(
+            (blocks[0].kind, blocks[0].lang.as_str()),
+            (BlockKind::Code, "rust")
+        );
+        assert_eq!(blocks[0].text, code.trim_end(), "indentação intacta");
+        // Prosa e Markdown continuam como antes.
+        assert_eq!(parse_pasted("Uma linha.\nOutra linha.").len(), 2);
+        assert_eq!(parse_pasted("- a\n- b")[0].kind, BlockKind::Bullet);
     }
 
     #[test]
