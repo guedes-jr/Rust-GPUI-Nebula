@@ -13,8 +13,9 @@ use std::{
 
 use gpui_kit::{
     AnyElement, AnyView, App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths,
-    FocusHandle, FontWeight, IntoElement, KeyDownEvent, ListAlignment, ListState, ParentElement,
-    Pixels, Render, SharedString, Styled, Subscription, Task, TestSupportExt as _, Window,
+    FocusHandle, FontWeight, IntoElement, KeyDownEvent, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Render, SharedString,
+    Styled, Subscription, Task, TestSupportExt as _, Window,
     component::{
         Icon, IconName, Sizable, h_flex,
         input::{
@@ -145,6 +146,10 @@ pub struct PageEditor {
     /// Blocos inteiros selecionados (Esc, ⇧↑/⇧↓, ⌘A duas vezes), por índice:
     /// `(âncora, ponta)`.
     block_selection: Option<(usize, usize)>,
+    /// Arrastando o mouse pela margem: o bloco e o ponto onde o arrasto começou.
+    drag_select: Option<(usize, gpui_kit::Point<Pixels>)>,
+    /// O clique em curso caiu no conteúdo de um bloco (não na margem).
+    press_in_content: bool,
     /// Onde pôr o cursor depois de colar.
     pending_focus: Option<(BlockId, usize)>,
     /// Foco do próprio editor, para os atalhos da seleção de blocos.
@@ -160,6 +165,8 @@ pub struct PageEditor {
     assets: AssetLibrary,
     /// Imagem aberta em tela cheia.
     lightbox: Option<PathBuf>,
+    /// Miniaturas das imagens grandes, por asset (geradas em segundo plano).
+    thumbnails: HashMap<String, self::media::Thumbnail>,
     /// Páginas que `[[` oferece.
     pages: Vec<PageRef>,
     /// A página como lista virtualizada: o cabeçalho, os blocos e o rodapé. Só
@@ -205,6 +212,7 @@ impl PageEditor {
             doc,
             assets,
             lightbox: None,
+            thumbnails: HashMap::new(),
             pages: Vec::new(),
             link_menu: None,
             list_state: ListState::new(2, ListAlignment::Top, px(800.)),
@@ -224,6 +232,8 @@ impl PageEditor {
             filename_edit: None,
             table_cursor: None,
             block_selection: None,
+            drag_select: None,
+            press_in_content: false,
             pending_focus: None,
             focus_handle: cx.focus_handle(),
             language_picker: None,
@@ -442,11 +452,43 @@ impl PageEditor {
         self.materialize(index, window, cx);
         let number = self.numbers.get(index).copied().flatten();
         let frame = self.render_frame(index, number, cx);
+        // Fora do conteúdo (nas margens da coluna) o mouse começa a seleção por
+        // arrasto. O conteúdo recebe o clique antes e avisa que foi nele.
         div()
+            .id(("row", index))
+            .test_support()
             .w_full()
             .flex()
             .justify_center()
-            .child(div().w_full().max_w(self.column_width).px_12().child(frame))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if std::mem::take(&mut this.press_in_content) {
+                        return;
+                    }
+                    this.drag_select = Some((index, event.position));
+                    // Tira o foco do texto; a seleção só aparece quando o mouse anda.
+                    this.select_blocks(index, index, window, cx);
+                    this.block_selection = None;
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(move |this, event: &MouseMoveEvent, window, cx| {
+                    this.drag_over(index, event, window, cx)
+                }),
+            )
+            .child(
+                div().w_full().max_w(self.column_width).px_12().child(
+                    div()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseDownEvent, _, _| {
+                                this.press_in_content = true;
+                            }),
+                        )
+                        .child(frame),
+                ),
+            )
             .into_any_element()
     }
 
@@ -462,6 +504,13 @@ impl PageEditor {
 
     /// Cria o campo do bloco `index`, se ainda não existir.
     fn materialize(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .rows
+            .get(index)
+            .is_some_and(|row| row.block.kind == BlockKind::Image)
+        {
+            self.request_thumbnail(index, cx);
+        }
         let Some(row) = self.rows.get(index) else {
             return;
         };
@@ -1123,6 +1172,33 @@ impl PageEditor {
     }
 
     /// Seleciona blocos inteiros: tira o foco do texto e passa para o editor.
+    /// O mouse passou pelo bloco `index`: com o arrasto pela margem em curso,
+    /// a seleção vai do bloco onde ele começou até aqui.
+    fn drag_over(
+        &mut self,
+        index: usize,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((anchor, origin)) = self.drag_select else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            // O botão foi solto fora da janela.
+            self.drag_select = None;
+            return;
+        }
+        // Um tremor no clique não é arrasto.
+        let moved = event.position - origin;
+        if self.block_selection.is_none() && moved.x.abs().max(moved.y.abs()) < px(4.) {
+            return;
+        }
+        if self.block_selection != Some((anchor, index)) {
+            self.select_blocks(anchor, index, window, cx);
+        }
+    }
+
     fn select_blocks(
         &mut self,
         anchor: usize,
@@ -2810,6 +2886,10 @@ impl Render for PageEditor {
         v_flex()
             .id("page-editor")
             .test_support()
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _, _| this.drag_select = None),
+            )
             .key_context(if self.block_selection.is_some() {
                 // Mais fundo que o Root: Tab indenta em vez de passar o foco.
                 concat!("PageEditor", " ", "BlockSelection")
@@ -3688,6 +3768,84 @@ pub(crate) mod tests {
         );
         assert_eq!(block.text, "fn main() {}");
         assert!(editor.read_with(cx, |editor, _| editor.filename_edit.is_none()));
+    }
+
+    #[gpui_kit::test]
+    async fn dragging_in_the_margin_selects_blocks(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "um"),
+            (BlockKind::Paragraph, 0, "dois"),
+            (BlockKind::Paragraph, 0, "três"),
+            (BlockKind::Paragraph, 0, "quatro"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        let selected =
+            |cx: &mut TestAppContext| editor.read_with(cx, |editor, _| editor.selected_rows());
+        let center =
+            |window: &mut Window, id: (&'static str, usize)| window.find(id).bounds().center();
+        // Um ponto na margem esquerda ou direita da linha `index`.
+        let margin = |window: &mut Window, side: &str, index: usize| {
+            let row = window.find(("row", index)).bounds();
+            let x = if side == "left" {
+                row.left() + px(12.)
+            } else {
+                row.right() - px(12.)
+            };
+            gpui_kit::point(x, row.center().y)
+        };
+
+        // Um clique na margem não seleciona nada.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let at = margin(window, "left", 1);
+            window.drag(at, at, cx);
+        })
+        .unwrap();
+        assert_eq!(selected(cx), None);
+
+        // Da margem esquerda do 2º bloco até o texto do 4º.
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let from = margin(window, "left", 1);
+            let to = center(window, ("block", 3));
+            window.drag(from, to, cx);
+        })
+        .unwrap();
+        assert_eq!(selected(cx), Some(1..=3));
+        // De baixo para cima, pela margem direita.
+        cx.update_window(window.into(), |_, window, cx| {
+            let from = margin(window, "right", 2);
+            let to = margin(window, "right", 0);
+            window.drag(from, to, cx);
+        })
+        .unwrap();
+        assert_eq!(selected(cx), Some(0..=2));
+        // Com a seleção feita pelo mouse, o teclado age nos blocos.
+        type_keys(cx, window, &["[backspace]"]);
+        let texts: Vec<String> = editor.read_with(cx, |editor, _| {
+            editor.doc().blocks().into_iter().map(|b| b.text).collect()
+        });
+        assert_eq!(texts, ["quatro"]);
+    }
+
+    #[gpui_kit::test]
+    async fn dragging_inside_the_text_selects_text_not_blocks(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "um texto comprido"),
+            (BlockKind::Paragraph, 0, "dois"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let from = window.find(("block", 0usize)).bounds().center();
+            let to = window.find(("block", 1usize)).bounds().center();
+            window.drag(from, to, cx);
+        })
+        .unwrap();
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.selected_rows()),
+            None
+        );
     }
 
     #[gpui_kit::test]

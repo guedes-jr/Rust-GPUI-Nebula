@@ -257,6 +257,52 @@ impl PageEditor {
     }
 
     /// A imagem (com a borda de redimensionar) e a legenda embaixo.
+    /// Começa a gerar a miniatura da imagem `index`, se ela for grande.
+    pub(super) fn request_thumbnail(&mut self, index: usize, cx: &mut Context<Self>) {
+        let block = &self.rows[index].block;
+        let asset = block.asset.clone();
+        if self.thumbnails.contains_key(&asset)
+            || !AssetLibrary::wants_thumbnail(&asset, block.dimensions)
+        {
+            return;
+        }
+        let ready = self.assets.thumbnail_path(&asset);
+        if ready.exists() {
+            self.thumbnails.insert(asset, Thumbnail::Ready(ready));
+            return;
+        }
+        self.thumbnails.insert(asset.clone(), Thumbnail::Pending);
+        let library = self.assets.clone();
+        cx.spawn(async move |this, cx| {
+            let id = asset.clone();
+            let result = cx
+                .background_executor()
+                .spawn(async move { library.ensure_thumbnail(&id) })
+                .await;
+            this.update(cx, |this, cx| {
+                let state = match result {
+                    Ok(path) => Thumbnail::Ready(path),
+                    // Sem miniatura (arquivo corrompido, formato raro): usa o original.
+                    Err(_) => Thumbnail::Failed,
+                };
+                this.thumbnails.insert(asset, state);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// O que desenhar para a imagem: a miniatura pronta, nada enquanto ela é
+    /// gerada, ou o original (pequeno, ou se a miniatura falhou).
+    fn image_source(&self, asset: &str, original: PathBuf) -> Option<PathBuf> {
+        match self.thumbnails.get(asset) {
+            Some(Thumbnail::Ready(path)) => Some(path.clone()),
+            Some(Thumbnail::Pending) => None,
+            Some(Thumbnail::Failed) | None => Some(original),
+        }
+    }
+
     pub(super) fn render_image(
         &self,
         index: usize,
@@ -277,20 +323,23 @@ impl PageEditor {
             // A caixa tem a proporção da imagem (o espaço fica reservado antes de
             // carregar) e a imagem preenche a caixa. Sem a proporção conhecida, a
             // imagem decide a altura.
-            let image = img(path)
-                .object_fit(ObjectFit::Contain)
-                .rounded_md()
-                .with_fallback(|| {
-                    missing_image("Não foi possível abrir a imagem").into_any_element()
-                });
-            match ratio {
-                Some(ratio) => div()
+            match (self.image_source(&block.asset, path), ratio) {
+                (Some(source), Some(ratio)) => div()
                     .relative()
                     .w_full()
                     .aspect_ratio(ratio)
-                    .child(image.absolute().inset_0().size_full())
+                    .child(picture_of(source).absolute().inset_0().size_full())
                     .into_any_element(),
-                None => image.w_full().into_any_element(),
+                (Some(source), None) => picture_of(source).w_full().into_any_element(),
+                // Gerando a miniatura: o espaço já fica reservado.
+                (None, ratio) => div()
+                    .id(("image-loading", index))
+                    .test_support()
+                    .w_full()
+                    .aspect_ratio(ratio.unwrap_or(16. / 9.))
+                    .rounded_md()
+                    .bg(color(BG_SURFACE))
+                    .into_any_element(),
             }
         } else {
             missing_image("Imagem não encontrada").into_any_element()
@@ -584,6 +633,20 @@ fn missing_image(text: &'static str) -> impl IntoElement {
         .child(text)
 }
 
+/// Estado da miniatura de uma imagem grande.
+pub(super) enum Thumbnail {
+    Pending,
+    Ready(PathBuf),
+    Failed,
+}
+
+fn picture_of(path: PathBuf) -> gpui_kit::Img {
+    img(path)
+        .object_fit(ObjectFit::Contain)
+        .rounded_md()
+        .with_fallback(|| missing_image("Não foi possível abrir a imagem").into_any_element())
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::tests::*;
@@ -730,6 +793,35 @@ mod tests {
         })
         .unwrap();
         assert!(editor.read_with(cx, |editor, _| editor.lightbox.is_none()));
+    }
+
+    #[gpui_kit::test]
+    async fn big_images_show_a_thumbnail(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                ImageFormat::Png,
+                png(3000, 300),
+            )))
+        });
+        type_keys(cx, window, &["[cmd-v]"]);
+        let asset = editor.read_with(cx, |editor, _| editor.doc().blocks()[0].asset.clone());
+        cx.run_until_parked();
+        let ready = editor.read_with(cx, |editor, _| match editor.thumbnails.get(&asset) {
+            Some(Thumbnail::Ready(path)) => Some(path.clone()),
+            _ => None,
+        });
+        let path = ready.expect("miniatura pronta");
+        assert_eq!(
+            image::image_dimensions(&path).unwrap().0,
+            nebula_storage::THUMBNAIL_SIZE
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find(("image-loading", 0usize)).is_none());
+            assert!(window.try_find(("image", 0usize)).is_some());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

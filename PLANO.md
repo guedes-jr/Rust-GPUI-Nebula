@@ -102,7 +102,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 
 ### Fase 2 — Editor de blocos (núcleo, ≈3–4 semanas)
 - [x] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider, toggle.
-- [x] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(blocos inteiros por teclado: Esc, ⇧↑/⇧↓, ⌘A; copiar/colar como Markdown. Arrastar o mouse por vários blocos fica para a Fase 7)*
+- [x] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(blocos inteiros por teclado: Esc, ⇧↑/⇧↓, ⌘A; copiar/colar como Markdown. Arrastar o mouse pela margem seleciona vários blocos)*
 - [x] **Slash menu** (`/`) para inserir qualquer bloco.
 - [x] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
 - [x] Formatação inline (`⌘B/I/E`, links) e menu flutuante ao selecionar texto.
@@ -120,7 +120,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Colar imagem da área de transferência (prints de tela) → cria o bloco de imagem na hora.
 - [x] Drag & drop de arquivos do Finder/Nautilus.
 - [x] Redimensionar pela borda, alinhar, legenda, visualizar em tela cheia (lightbox).
-- [x] Assets deduplicados por hash. *(thumbnails em background ficam para a Fase 7, junto com a performance)*
+- [x] Assets deduplicados por hash, com miniaturas geradas em background para imagens grandes.
 - [x] Anexos genéricos (PDF, zip) como bloco de arquivo.
 
 ### Fase 5 — Organização e busca (≈1 semana)
@@ -178,7 +178,7 @@ Fases 0 a 7 concluídas (o bloco toggle e o nome de arquivo em código ficaram
 para depois). Próximos:
 
 1. Repositório remoto, para a CI e o release rodarem (e testar o build de Linux).
-2. Pendências menores: miniaturas, seleção arrastando o mouse, editar atalhos,
-   auto-update. *(toggle, nome de arquivo, alinhamento de imagem, limpeza de
-   assets sem uso e tabelas já feitos)*
+2. Pendências menores: editar atalhos, auto-update (depende de onde as versões
+   serão publicadas). *(toggle, nome de arquivo, alinhamento de imagem, limpeza
+   de assets sem uso, tabelas, miniaturas e seleção arrastando o mouse já feitos)*
 3. Fase 8 (compartilhamento e cloud), quando alinharmos.

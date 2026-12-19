@@ -17,6 +17,11 @@ use anyhow::{Context as _, Result, bail};
 pub const MAX_ASSET_SIZE: u64 = 200 * 1024 * 1024;
 
 /// Extensões mostradas como imagem.
+/// Lado maior das miniaturas: cobre a coluna mais larga em tela retina.
+pub const THUMBNAIL_SIZE: u32 = 2048;
+/// Pasta das miniaturas, dentro da pasta de assets.
+const THUMBNAILS: &str = "thumbs";
+
 const IMAGE_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
 
 /// Um arquivo guardado.
@@ -124,7 +129,9 @@ impl AssetLibrary {
             return Vec::new();
         };
         let mut ids = Vec::new();
-        for folder in folders.flatten().filter(|entry| entry.path().is_dir()) {
+        // Os assets ficam em subpastas de 2 letras; "thumbs" é das miniaturas.
+        let shard = |entry: &fs::DirEntry| entry.path().is_dir() && entry.file_name().len() == 2;
+        for folder in folders.flatten().filter(shard) {
             let Ok(files) = fs::read_dir(folder.path()) else {
                 continue;
             };
@@ -152,7 +159,69 @@ impl AssetLibrary {
             removed.0 += 1;
             removed.1 += size;
         }
+        // Miniaturas de assets que não existem mais.
+        if let Ok(thumbs) = fs::read_dir(self.dir.join(THUMBNAILS)) {
+            for thumb in thumbs.flatten() {
+                let name = thumb.file_name().to_string_lossy().into_owned();
+                let source = name.split_once('-').map_or(name.as_str(), |(hash, _)| hash);
+                if !keep.iter().any(|id| id.split('.').next() == Some(source)) {
+                    fs::remove_file(thumb.path()).ok();
+                }
+            }
+        }
         Ok(removed)
+    }
+
+    /// Precisa de miniatura: imagem rasterizada (não GIF animado nem SVG) com
+    /// um lado maior que [`THUMBNAIL_SIZE`].
+    pub fn wants_thumbnail(id: &str, dimensions: Option<(u32, u32)>) -> bool {
+        let ext = id.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase());
+        let raster = matches!(
+            ext.as_deref(),
+            Some("png" | "jpg" | "jpeg" | "webp" | "bmp")
+        );
+        raster && dimensions.is_some_and(|(w, h)| w.max(h) > THUMBNAIL_SIZE)
+    }
+
+    /// Onde fica a miniatura de `id` (existindo ou não).
+    pub fn thumbnail_path(&self, id: &str) -> PathBuf {
+        let hash = id.split('.').next().unwrap_or(id);
+        let valid = hash.len() > 2 && hash.chars().all(|c| c.is_ascii_alphanumeric());
+        let hash = if valid { hash } else { "invalid" };
+        self.dir
+            .join(THUMBNAILS)
+            .join(format!("{hash}-{THUMBNAIL_SIZE}.png"))
+    }
+
+    /// A miniatura de `id`, gerando se ainda não existe. Lento (decodifica a
+    /// imagem inteira): chame fora da thread da interface.
+    pub fn ensure_thumbnail(&self, id: &str) -> Result<PathBuf> {
+        let target = self.thumbnail_path(id);
+        if target.exists() {
+            return Ok(target);
+        }
+        let source = self.path(id);
+        let image = image::ImageReader::open(&source)
+            .with_context(|| format!("abrindo {}", source.display()))?
+            .with_guessed_format()?
+            .decode()
+            .with_context(|| format!("lendo {}", source.display()))?;
+        let small = image.resize(
+            THUMBNAIL_SIZE,
+            THUMBNAIL_SIZE,
+            image::imageops::FilterType::Triangle,
+        );
+        let folder = target.parent().expect("a miniatura fica numa pasta");
+        fs::create_dir_all(folder).with_context(|| format!("criando {}", folder.display()))?;
+        let partial = folder.join(format!(
+            ".{}.part",
+            target.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        small
+            .save_with_format(&partial, image::ImageFormat::Png)
+            .with_context(|| format!("gravando {}", partial.display()))?;
+        fs::rename(&partial, &target).with_context(|| format!("gravando {}", target.display()))?;
+        Ok(target)
     }
 
     /// Guarda uma cópia do arquivo em `path`.
@@ -188,6 +257,53 @@ fn image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn big_png(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([120, 80, 220, 255]));
+        let mut bytes = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .unwrap();
+        bytes
+    }
+
+    #[test]
+    fn big_images_get_a_cached_thumbnail() {
+        let (library, _dir) = library();
+        let big = library
+            .import_bytes(&big_png(4096, 1024), "big.png")
+            .unwrap();
+        let small = library
+            .import_bytes(&big_png(300, 200), "small.png")
+            .unwrap();
+        assert!(AssetLibrary::wants_thumbnail(&big.id, big.dimensions));
+        assert!(!AssetLibrary::wants_thumbnail(&small.id, small.dimensions));
+        assert!(
+            !AssetLibrary::wants_thumbnail("abc.gif", Some((5000, 5000))),
+            "GIF anima"
+        );
+
+        let thumb = library.ensure_thumbnail(&big.id).unwrap();
+        let dims = image::image_dimensions(&thumb).unwrap();
+        assert_eq!(
+            dims,
+            (THUMBNAIL_SIZE, THUMBNAIL_SIZE / 4),
+            "mantém a proporção"
+        );
+        let modified = fs::metadata(&thumb).unwrap().modified().unwrap();
+        assert_eq!(library.ensure_thumbnail(&big.id).unwrap(), thumb);
+        assert_eq!(
+            fs::metadata(&thumb).unwrap().modified().unwrap(),
+            modified,
+            "reaproveita"
+        );
+
+        // A pasta das miniaturas não aparece como asset, e some junto com ele.
+        assert_eq!(library.list().len(), 2);
+        let keep = std::collections::HashSet::from([small.id.clone()]);
+        assert_eq!(library.remove_unused(&keep).unwrap().0, 1);
+        assert!(!thumb.exists());
+    }
 
     fn library() -> (AssetLibrary, PathBuf) {
         let dir =

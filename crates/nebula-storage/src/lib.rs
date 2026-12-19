@@ -5,7 +5,7 @@
 
 mod assets;
 
-pub use assets::{Asset, AssetLibrary, MAX_ASSET_SIZE, is_image_name};
+pub use assets::{Asset, AssetLibrary, MAX_ASSET_SIZE, THUMBNAIL_SIZE, is_image_name};
 
 use std::path::{Path, PathBuf};
 
