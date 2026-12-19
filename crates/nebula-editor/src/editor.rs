@@ -135,6 +135,8 @@ pub struct PageEditor {
     /// Link sob o cursor (sem seleção): mostra o link com "Abrir".
     cursor_link: Option<(BlockId, std::ops::Range<usize>, String)>,
     link_edit: Option<LinkEdit>,
+    /// Edição do nome de arquivo de um bloco de código.
+    filename_edit: Option<(BlockId, Entity<InputState>, Subscription)>,
     /// Blocos inteiros selecionados (Esc, ⇧↑/⇧↓, ⌘A duas vezes), por índice:
     /// `(âncora, ponta)`.
     block_selection: Option<(usize, usize)>,
@@ -166,6 +168,8 @@ pub struct PageEditor {
     column_width: Pixels,
     /// Numeração das listas, calculada uma vez por frame.
     numbers: Vec<Option<u32>>,
+    /// Blocos dentro de toggles recolhidos, calculado uma vez por frame.
+    hidden: Vec<bool>,
     /// Escala do texto (1 = 15px no texto corrido).
     text_scale: f32,
     /// Fonte do texto corrido (o código continua monoespaçado).
@@ -203,6 +207,7 @@ impl PageEditor {
             footer: None,
             column_width: px(DEFAULT_COLUMN_WIDTH),
             numbers: Vec::new(),
+            hidden: Vec::new(),
             text_scale: 1.,
             font_family: nebula_theme::UI_FONT.into(),
             rows: Vec::new(),
@@ -211,6 +216,7 @@ impl PageEditor {
             selection: None,
             cursor_link: None,
             link_edit: None,
+            filename_edit: None,
             block_selection: None,
             pending_focus: None,
             focus_handle: cx.focus_handle(),
@@ -225,6 +231,12 @@ impl PageEditor {
 
     pub fn doc(&self) -> &PageDoc {
         &self.doc
+    }
+
+    /// O documento para mudanças feitas de fora (o editor relê ao desenhar).
+    #[doc(hidden)]
+    pub fn doc_mut(&mut self) -> &mut PageDoc {
+        &mut self.doc
     }
 
     /// Estado para gravar.
@@ -413,6 +425,9 @@ impl PageEditor {
             };
         }
         let index = ix - 1;
+        if self.hidden.get(index).copied().unwrap_or(false) {
+            return div().into_any_element();
+        }
         self.materialize(index, window, cx);
         let number = self.numbers.get(index).copied().flatten();
         let frame = self.render_frame(index, number, cx);
@@ -681,6 +696,60 @@ impl PageEditor {
 
     // Blocos de código
 
+    /// Um campo auxiliar (link ou nome de arquivo) está aberto: as teclas são dele.
+    fn side_input_open(&self) -> bool {
+        self.link_edit.is_some() || self.filename_edit.is_some()
+    }
+
+    fn edit_filename(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self
+            .row(id)
+            .map(|row| row.block.filename.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut state = InputState::new(window, cx).placeholder("src/main.rs");
+            state.set_value(current, window, cx);
+            state
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            move |this, input, event, window, cx| match event {
+                InputEvent::PressEnter { .. } | InputEvent::Blur => {
+                    let name = input.read(cx).value().to_string();
+                    this.finish_filename(id, name, window, cx);
+                }
+                InputEvent::Change | InputEvent::Focus => {}
+            },
+        );
+        input.update(cx, |input, cx| {
+            input.focus(window, cx);
+            input.select_all(window, cx);
+        });
+        self.filename_edit = Some((id, input, subscription));
+        cx.notify();
+    }
+
+    fn finish_filename(
+        &mut self,
+        id: BlockId,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.filename_edit.take().is_none() {
+            return;
+        }
+        if self.doc.set_filename(id, &name).is_ok()
+            && let Some(index) = self.row_index(id)
+        {
+            self.rows[index].block.filename = name.trim().to_string();
+            self.changed(cx);
+        }
+        self.focus_block(id, None, window, cx);
+        cx.notify();
+    }
+
     fn paragraph_after(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
         self.doc.checkpoint();
         if let Ok(new) = self.doc.insert_after(id, BlockKind::Paragraph, "") {
@@ -781,6 +850,44 @@ impl PageEditor {
                     .child(language_label(&block.lang).to_string())
                     .child(Icon::new(IconName::ChevronDown).xsmall()),
             )
+            .child(match &self.filename_edit {
+                Some((editing, input, _)) if *editing == id => div()
+                    .w(px(220.))
+                    .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                        cx.stop_propagation();
+                        let name = this
+                            .row(id)
+                            .map(|row| row.block.filename.clone())
+                            .unwrap_or_default();
+                        this.finish_filename(id, name, window, cx);
+                    }))
+                    .child(
+                        Input::new(input)
+                            .id("code-filename-input")
+                            .xsmall()
+                            .font_family(MONO_FONT)
+                            .text_xs(),
+                    )
+                    .into_any_element(),
+                _ => button("code-filename")
+                    .font_family(MONO_FONT)
+                    .when(block.filename.is_empty(), |this| {
+                        this.text_color(color(TEXT_FAINT))
+                    })
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.edit_filename(id, window, cx);
+                        }),
+                    )
+                    .child(if block.filename.is_empty() {
+                        "+ nome do arquivo".to_string()
+                    } else {
+                        block.filename.clone()
+                    })
+                    .into_any_element(),
+            })
             .child(div().flex_1())
             .child(
                 button("code-wrap")
@@ -1377,15 +1484,62 @@ impl PageEditor {
     /// Bloco de texto vizinho (`-1` acima, `1` abaixo), pulando divisórias.
     fn neighbor(&self, id: BlockId, direction: isize) -> Option<BlockId> {
         let index = self.row_index(id)? as isize;
+        let hidden = self.hidden_rows();
         let mut next = index + direction;
         while next >= 0 && (next as usize) < self.rows.len() {
             let row = &self.rows[next as usize];
-            if row.block.kind.has_text() {
+            if row.block.kind.has_text() && !hidden[next as usize] {
                 return Some(row.block.id);
             }
             next += direction;
         }
         None
+    }
+
+    /// Blocos escondidos por toggles recolhidos.
+    fn hidden_rows(&self) -> Vec<bool> {
+        let mut hidden = Vec::with_capacity(self.rows.len());
+        let mut below: Option<u8> = None;
+        for row in &self.rows {
+            let block = &row.block;
+            if let Some(level) = below {
+                if block.indent > level {
+                    hidden.push(true);
+                    continue;
+                }
+                below = None;
+            }
+            if block.kind == BlockKind::Toggle && block.collapsed {
+                below = Some(block.indent);
+            }
+            hidden.push(false);
+        }
+        hidden
+    }
+
+    /// Recolhe ou expande o toggle; o foco não fica num bloco escondido.
+    fn toggle_collapsed(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.row_index(id) else {
+            return;
+        };
+        let collapsed = !self.rows[index].block.collapsed;
+        if self.doc.set_collapsed(id, collapsed).is_err() {
+            return;
+        }
+        self.rows[index].block.collapsed = collapsed;
+        if let Some(range) = self.doc.subtree(id) {
+            self.list_state
+                .remeasure_items(range.start + 1..range.end + 1);
+        }
+        if collapsed
+            && let Some(focused) = self.focused
+            && self
+                .row_index(focused)
+                .is_some_and(|row| self.hidden_rows()[row])
+        {
+            self.focus_block(id, None, window, cx);
+        }
+        self.changed(cx);
     }
 
     // Teclas
@@ -1397,8 +1551,8 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // As teclas do campo de link (filho desta linha) não são do bloco.
-        if self.link_edit.is_some() {
+        // As teclas de um campo auxiliar (link, nome de arquivo) não são do bloco.
+        if self.side_input_open() {
             return;
         }
         if self.slash_open_in(id) {
@@ -1459,7 +1613,33 @@ impl PageEditor {
                 return;
             }
         }
+        // Toggle recolhido: o que vem depois do cursor vai para depois dos
+        // filhos escondidos, no mesmo nível.
+        if block.kind == BlockKind::Toggle && block.collapsed {
+            let text = self
+                .doc
+                .block(id)
+                .map(|block| block.text)
+                .unwrap_or_default();
+            let at = range.start.min(text.len());
+            let end = self.doc.subtree(id).map_or(0, |range| range.end);
+            let created = self.doc.set_text(id, &text[..at]).and_then(|()| {
+                self.doc
+                    .insert_block(end, BlockKind::Paragraph, block.indent, &text[at..])
+            });
+            self.doc.checkpoint();
+            if let Ok(new) = created {
+                self.sync(window, cx);
+                self.focus_block(new, Some(0), window, cx);
+                self.changed(cx);
+            }
+            return;
+        }
         if let Ok(target) = self.doc.split(id, range.start) {
+            // Toggle aberto: Enter no título cria o primeiro filho dentro dele.
+            if block.kind == BlockKind::Toggle && target != id {
+                self.doc.indent(target, 1).ok();
+            }
             self.doc.checkpoint();
             self.sync(window, cx);
             self.focus_block(target, Some(0), window, cx);
@@ -1468,8 +1648,8 @@ impl PageEditor {
     }
 
     fn on_backspace(&mut self, id: BlockId, window: &mut Window, cx: &mut Context<Self>) {
-        // As teclas do campo de link (filho desta linha) não são do bloco.
-        if self.link_edit.is_some() {
+        // As teclas de um campo auxiliar (link, nome de arquivo) não são do bloco.
+        if self.side_input_open() {
             return;
         }
         let Some(row) = self.row(id) else {
@@ -1515,8 +1695,8 @@ impl PageEditor {
     }
 
     fn on_indent(&mut self, id: BlockId, delta: i8, window: &mut Window, cx: &mut Context<Self>) {
-        // As teclas do campo de link (filho desta linha) não são do bloco.
-        if self.link_edit.is_some() {
+        // As teclas de um campo auxiliar (link, nome de arquivo) não são do bloco.
+        if self.side_input_open() {
             return;
         }
         let Some(row) = self.row(id) else {
@@ -1542,8 +1722,8 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // As teclas do campo de link (filho desta linha) não são do bloco.
-        if self.link_edit.is_some() {
+        // As teclas de um campo auxiliar (link, nome de arquivo) não são do bloco.
+        if self.side_input_open() {
             return;
         }
         if self.slash_open_in(id) {
@@ -1600,8 +1780,8 @@ impl PageEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // As teclas do campo de link (filho desta linha) não são do bloco.
-        if self.link_edit.is_some() {
+        // As teclas de um campo auxiliar (link, nome de arquivo) não são do bloco.
+        if self.side_input_open() {
             return;
         }
         let Some(row) = self.row(id) else {
@@ -1654,8 +1834,8 @@ impl PageEditor {
     }
 
     fn undo_or_redo(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
-        // As teclas do campo de link (filho desta linha) não são do bloco.
-        if self.link_edit.is_some() {
+        // As teclas de um campo auxiliar (link, nome de arquivo) não são do bloco.
+        if self.side_input_open() {
             return;
         }
         cx.stop_propagation();
@@ -1946,6 +2126,42 @@ impl PageEditor {
                 marker_box(style.line_height)
                     .text_color(color(TEXT_MUTED))
                     .child(format!("{}.", number.unwrap_or(1)))
+                    .into_any_element(),
+            ),
+            BlockKind::Toggle => Some(
+                marker_box(style.line_height)
+                    .child(
+                        div()
+                            .id(("toggle-arrow", index))
+                            .test_support()
+                            .size(px(20.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_color(color(TEXT_MUTED))
+                            .hover(|style| {
+                                style.bg(color(BG_HOVER)).text_color(color(TEXT_PRIMARY))
+                            })
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(
+                                    move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_collapsed(id, window, cx);
+                                    },
+                                ),
+                            )
+                            .child(
+                                Icon::new(if block.collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .small(),
+                            ),
+                    )
                     .into_any_element(),
             ),
             BlockKind::Todo => Some(
@@ -2536,6 +2752,7 @@ impl Render for PageEditor {
             .collect();
 
         self.numbers = numbers;
+        self.hidden = self.hidden_rows();
         let render_item =
             cx.processor(|this, ix: usize, window, cx| this.render_item(ix, window, cx));
 
@@ -2688,6 +2905,7 @@ fn placeholder(kind: BlockKind, focused: bool) -> &'static str {
         BlockKind::Todo => "Tarefa",
         BlockKind::Quote => "Citação",
         BlockKind::Callout => "Destaque",
+        BlockKind::Toggle => "Lista recolhível",
         BlockKind::Code => "Código",
         BlockKind::Paragraph if focused => "Escreva, ou digite / para escolher o tipo de bloco",
         BlockKind::Image if focused => "Escreva uma legenda",
@@ -3348,6 +3566,73 @@ pub(crate) mod tests {
         type_keys(cx, window, &["[cmd-x]"]);
         assert_eq!(clipboard(cx), "um\ndois\ntrês");
         assert_eq!(blocks(cx, &editor), [p("")]);
+    }
+
+    #[gpui_kit::test]
+    async fn toggles_hold_children_and_collapse(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        type_keys(
+            cx,
+            window,
+            &["/", "recolh", "[enter]", "Detalhes", "[enter]", "escondido"],
+        );
+        assert_eq!(
+            blocks(cx, &editor),
+            [
+                (BlockKind::Toggle, 0, "Detalhes".into()),
+                (BlockKind::Paragraph, 1, "escondido".into()),
+            ],
+            "Enter no título cria um filho dentro"
+        );
+        // Sai do toggle e escreve um bloco depois dele.
+        type_keys(cx, window, &["[enter]", "[backspace]", "fora"]);
+        assert_eq!(
+            blocks(cx, &editor).last(),
+            Some(&p("fora")),
+            "Backspace desindenta"
+        );
+        type_keys(cx, window, &["[enter]", "depois"]);
+
+        click(cx, window, ("toggle-arrow", 0));
+        let visible = |cx: &mut TestAppContext| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find(("block", 1usize)).is_some()
+            })
+            .unwrap()
+        };
+        assert!(editor.read_with(cx, |editor, _| editor.doc().blocks()[0].collapsed));
+        assert!(!visible(cx), "o filho some");
+        // Do último bloco, ↑↑ chega ao toggle pulando o filho escondido.
+        type_keys(cx, window, &["[up]", "[up]"]);
+        let first = editor.read_with(cx, |editor, _| editor.doc().blocks()[0].id);
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.focused_block()),
+            Some(first)
+        );
+        // Enter no toggle recolhido continua depois dos filhos.
+        type_keys(cx, window, &["[enter]", "novo"]);
+        let all = blocks(cx, &editor);
+        assert_eq!(all[2], p("novo"), "{all:?}");
+        click(cx, window, ("toggle-arrow", 0));
+        assert!(visible(cx), "expandir mostra de novo");
+    }
+
+    #[gpui_kit::test]
+    async fn code_blocks_get_a_filename(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, "fn main() {}")]);
+        let (window, editor) = open(cx, doc);
+        click(cx, window, ("code-filename", 0));
+        assert!(editor.read_with(cx, |editor, _| editor.filename_edit.is_some()));
+        // Backspace e Enter no campo do nome não mexem no bloco de código.
+        type_keys(cx, window, &["src/mainx", "[backspace]", ".rs", "[enter]"]);
+        let block = editor.read_with(cx, |editor, _| editor.doc().blocks()[0].clone());
+        assert_eq!(
+            (block.kind, block.filename.as_str()),
+            (BlockKind::Code, "src/main.rs")
+        );
+        assert_eq!(block.text, "fn main() {}");
+        assert!(editor.read_with(cx, |editor, _| editor.filename_edit.is_none()));
     }
 
     #[gpui_kit::test]

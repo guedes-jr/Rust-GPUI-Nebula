@@ -153,6 +153,42 @@ impl Workspace {
         self.notify_user("Página copiada como Markdown", cx);
     }
 
+    /// Apaga da pasta de assets o que nenhuma página (nem na lixeira) e
+    /// nenhuma capa usa.
+    pub(crate) fn clean_unused_assets(&mut self, cx: &mut Context<Self>) {
+        self.flush(cx);
+        let mut keep = std::collections::HashSet::new();
+        for page in self.tree.all() {
+            if let Some(asset) = page
+                .cover
+                .as_deref()
+                .and_then(|cover| cover.strip_prefix("asset:"))
+            {
+                keep.insert(asset.to_string());
+            }
+            for block in self.page_blocks(page.id, cx) {
+                if !block.asset.is_empty() {
+                    keep.insert(block.asset);
+                }
+            }
+        }
+        match self.assets.remove_unused(&keep) {
+            Ok((0, _)) => self.notify_user("Nenhum arquivo sem uso", cx),
+            Ok((count, bytes)) => {
+                let size = bytes as f64 / 1024. / 1024.;
+                self.notify_user(
+                    format!("{count} arquivo(s) sem uso removidos ({size:.1} MB)")
+                        .replace('.', ","),
+                    cx,
+                );
+            }
+            Err(error) => {
+                self.save_error = Some(format!("Não foi possível limpar: {error:#}").into());
+                cx.notify();
+            }
+        }
+    }
+
     /// Pergunta os arquivos ou pastas e importa.
     pub(crate) fn import_markdown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(PathPromptOptions {

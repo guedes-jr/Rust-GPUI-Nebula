@@ -16,7 +16,7 @@ pub(crate) struct SlashItem {
     keywords: &'static str,
 }
 
-pub(crate) const ITEMS: [SlashItem; 13] = [
+pub(crate) const ITEMS: [SlashItem; 14] = [
     SlashItem {
         kind: BlockKind::Paragraph,
         label: "Texto",
@@ -65,6 +65,13 @@ pub(crate) const ITEMS: [SlashItem; 13] = [
         hint: "Item com caixa de marcar",
         glyph: "☐",
         keywords: "todo checklist checkbox",
+    },
+    SlashItem {
+        kind: BlockKind::Toggle,
+        label: "Lista recolhível",
+        hint: "Título que mostra ou esconde o que vem dentro",
+        glyph: "▸",
+        keywords: "toggle recolher expandir detalhes sanfona",
     },
     SlashItem {
         kind: BlockKind::Quote,

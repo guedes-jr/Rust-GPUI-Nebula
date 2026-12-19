@@ -321,6 +321,19 @@ impl Workspace {
                         sizes,
                     ))
                     .child(section("Fonte do texto", "Usada nas páginas", fonts))
+                    .child(section(
+                        "Armazenamento",
+                        "Apaga imagens e anexos que nenhuma página usa (inclusive as da lixeira)",
+                        vec![
+                            option(
+                                "clean-assets".into(),
+                                "Limpar arquivos não usados".into(),
+                                false,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.clean_unused_assets(cx)))
+                            .into_any_element(),
+                        ],
+                    ))
                     .child(
                         v_flex()
                             .gap_2()

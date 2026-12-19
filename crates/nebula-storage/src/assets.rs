@@ -118,6 +118,43 @@ impl AssetLibrary {
         })
     }
 
+    /// Os ids de todos os arquivos guardados.
+    pub fn list(&self) -> Vec<String> {
+        let Ok(folders) = fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut ids = Vec::new();
+        for folder in folders.flatten().filter(|entry| entry.path().is_dir()) {
+            let Ok(files) = fs::read_dir(folder.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let name = file.file_name().to_string_lossy().into_owned();
+                if !name.starts_with('.') && file.path().is_file() {
+                    ids.push(name);
+                }
+            }
+        }
+        ids.sort();
+        ids
+    }
+
+    /// Apaga os arquivos que não estão em `keep`. Devolve quantos e quantos bytes.
+    pub fn remove_unused(&self, keep: &std::collections::HashSet<String>) -> Result<(usize, u64)> {
+        let mut removed = (0, 0);
+        for id in self.list() {
+            if keep.contains(&id) {
+                continue;
+            }
+            let path = self.path(&id);
+            let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
+            fs::remove_file(&path).with_context(|| format!("apagando {}", path.display()))?;
+            removed.0 += 1;
+            removed.1 += size;
+        }
+        Ok(removed)
+    }
+
     /// Guarda uma cópia do arquivo em `path`.
     pub fn import_file(&self, path: &Path) -> Result<Asset> {
         let size = fs::metadata(path)
@@ -222,6 +259,19 @@ mod tests {
             AssetLibrary::for_workspace(Path::new("/x/workspace.nebula")).dir(),
             Path::new("/x/assets")
         );
+    }
+
+    #[test]
+    fn unused_files_are_removed() {
+        let (library, dir) = library();
+        let kept = library.import_bytes(b"usado", "a.txt").unwrap();
+        let old = library.import_bytes(b"velho velho", "b.txt").unwrap();
+        assert_eq!(library.list().len(), 2);
+        let keep = std::collections::HashSet::from([kept.id.clone()]);
+        assert_eq!(library.remove_unused(&keep).unwrap(), (1, 11));
+        assert_eq!(library.list(), [kept.id]);
+        assert!(!library.path(&old.id).exists());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

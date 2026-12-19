@@ -8,7 +8,7 @@ use gpui_kit::{
     ClipboardEntry, DragMoveEvent, ExternalPaths, ImageFormat, ObjectFit, PathPromptOptions,
     StyledImage as _, anchored, deferred, img, point, relative,
 };
-use nebula_model::{AssetInfo, MIN_IMAGE_WIDTH};
+use nebula_model::{Align, AssetInfo, MIN_IMAGE_WIDTH};
 use nebula_storage::Asset;
 
 use super::*;
@@ -234,13 +234,19 @@ impl PageEditor {
         if event.drag(cx).id != id {
             return;
         }
-        let bounds = event.bounds;
-        let center = bounds.center().x;
-        let width =
-            (2. * (event.event.position.x - center) / bounds.size.width).clamp(MIN_IMAGE_WIDTH, 1.);
         let Some(index) = self.row_index(id) else {
             return;
         };
+        // A borda arrastada fica do lado livre: à direita (centrada ou à
+        // esquerda) ou à esquerda (alinhada à direita).
+        let bounds = event.bounds;
+        let x = event.event.position.x;
+        let span = match self.rows[index].block.align {
+            Align::Left => x - bounds.left(),
+            Align::Center => (x - bounds.center().x) * 2.,
+            Align::Right => bounds.right() - x,
+        };
+        let width = (span / bounds.size.width).clamp(MIN_IMAGE_WIDTH, 1.);
         if (self.rows[index].block.width - width).abs() < 0.005 {
             return;
         }
@@ -299,7 +305,11 @@ impl PageEditor {
                     .id(("image-box", index))
                     .test_support()
                     .w_full()
-                    .justify_center()
+                    .map(|this| match block.align {
+                        Align::Left => this.justify_start(),
+                        Align::Center => this.justify_center(),
+                        Align::Right => this.justify_end(),
+                    })
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<ResizeImage>, _, cx| {
                             this.resize_image(id, event, cx)
@@ -318,6 +328,13 @@ impl PageEditor {
                                 cx.notify();
                             }))
                             .child(picture)
+                            .child(self.render_align_buttons(
+                                index,
+                                id,
+                                block.align,
+                                group.clone(),
+                                cx,
+                            ))
                             .child(
                                 // Borda direita: arrastar muda a largura.
                                 div()
@@ -326,7 +343,13 @@ impl PageEditor {
                                     .absolute()
                                     .top_0()
                                     .bottom_0()
-                                    .right(px(-6.))
+                                    .map(|this| {
+                                        if block.align == Align::Right {
+                                            this.left(px(-6.))
+                                        } else {
+                                            this.right(px(-6.))
+                                        }
+                                    })
                                     .w(px(12.))
                                     .flex()
                                     .items_center()
@@ -350,6 +373,77 @@ impl PageEditor {
             )
             .child(caption)
             .into_any_element()
+    }
+
+    fn set_image_align(&mut self, id: BlockId, align: Align, cx: &mut Context<Self>) {
+        if self.doc.set_align(id, align).is_ok()
+            && let Some(index) = self.row_index(id)
+        {
+            self.rows[index].block.align = align;
+            self.changed(cx);
+        }
+    }
+
+    /// Esquerda / centro / direita, no canto da imagem ao passar o mouse.
+    fn render_align_buttons(
+        &self,
+        index: usize,
+        id: BlockId,
+        current: Align,
+        group: SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let buttons: Vec<AnyElement> = [
+            (Align::Left, "◧"),
+            (Align::Center, "▣"),
+            (Align::Right, "◨"),
+        ]
+        .into_iter()
+        .map(|(align, glyph)| {
+            div()
+                .id(SharedString::from(format!(
+                    "align-{}-{index}",
+                    align.as_str()
+                )))
+                .test_support()
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .text_sm()
+                .cursor_pointer()
+                .text_color(color(if align == current {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_MUTED
+                }))
+                .when(align == current, |this| {
+                    this.bg(accent_gradient_alpha(0.25))
+                })
+                .hover(|style| style.bg(color(BG_HOVER)))
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.set_image_align(id, align, cx);
+                    }),
+                )
+                .child(glyph)
+                .into_any_element()
+        })
+        .collect();
+        h_flex()
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .p_0p5()
+            .gap_0p5()
+            .rounded_md()
+            .bg(color(BG_ELEVATED).opacity(0.92))
+            .opacity(0.)
+            .group_hover(group, |style| style.opacity(1.))
+            .children(buttons)
     }
 
     /// Cartão de um anexo: nome, tamanho, abrir e mostrar na pasta.
@@ -636,6 +730,44 @@ mod tests {
         })
         .unwrap();
         assert!(editor.read_with(cx, |editor, _| editor.lightbox.is_none()));
+    }
+
+    #[gpui_kit::test]
+    async fn images_can_be_aligned(cx: &mut TestAppContext) {
+        let (window, editor) = open(cx, PageDoc::new());
+        cx.update(|cx| {
+            cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+                ImageFormat::Png,
+                png(40, 20),
+            )))
+        });
+        type_keys(cx, window, &["[cmd-v]"]);
+        let id = editor.read_with(cx, |editor, _| editor.doc().blocks()[0].id);
+        editor.update(cx, |editor, _| editor.doc.set_image_width(id, 0.4).ok());
+        editor.update(cx, |editor, cx| {
+            editor.rows[0].block.width = 0.4;
+            cx.notify();
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.hover(("image", 0usize), cx);
+            window.click("align-left-0", cx);
+        })
+        .unwrap();
+        assert_eq!(
+            editor.read_with(cx, |editor, _| editor.doc().blocks()[0].align),
+            Align::Left
+        );
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let image = window.find(("image", 0usize)).bounds();
+            let row = window.find(("image-box", 0usize)).bounds();
+            assert!(
+                (image.left() - row.left()).abs() < px(1.),
+                "encostada à esquerda"
+            );
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

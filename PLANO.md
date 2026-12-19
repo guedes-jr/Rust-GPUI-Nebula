@@ -101,7 +101,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Persistência básica: workspace em SQLite, autosave com debounce.
 
 ### Fase 2 — Editor de blocos (núcleo, ≈3–4 semanas)
-- [x] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider. *(toggle fica para depois)*
+- [x] Render dos blocos de texto: parágrafo, títulos, listas, todo, quote, callout, divider, toggle.
 - [x] Cursor, seleção dentro de um bloco e entre blocos, copiar/colar. *(blocos inteiros por teclado: Esc, ⇧↑/⇧↓, ⌘A; copiar/colar como Markdown. Arrastar o mouse por vários blocos fica para a Fase 7)*
 - [x] **Slash menu** (`/`) para inserir qualquer bloco.
 - [x] **Atalhos Markdown** ao digitar: `#`, `-`, `1.`, `[]`, `>`, ```` ``` ````, `---`.
@@ -111,7 +111,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 
 ### Fase 3 — Code blocks de primeira classe (≈1–2 semanas)
 - [x] Bloco de código com editor real: highlight tree-sitter, numeração de linhas, indentação automática.
-- [x] Seletor de linguagem (com detecção automática ao colar). *(nome de arquivo opcional fica para depois)*
+- [x] Seletor de linguagem (com detecção automática ao colar) e nome de arquivo opcional.
 - [x] Botão copiar, quebra de linha on/off, colapsar blocos longos.
 - [x] Colar código vindo do VS Code/terminal mantendo a indentação.
 - [x] Linguagens iniciais: Rust, Python, TS/JS, Go, Bash, SQL, JSON, YAML, TOML, HTML/CSS, Dockerfile. *(Dockerfile sem gramática: detecta, mas mostra sem cores)*
@@ -119,7 +119,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 ### Fase 4 — Imagens e arquivos (≈1–2 semanas)
 - [x] Colar imagem da área de transferência (prints de tela) → cria o bloco de imagem na hora.
 - [x] Drag & drop de arquivos do Finder/Nautilus.
-- [x] Redimensionar pela borda, alinhar, legenda, visualizar em tela cheia (lightbox). *(imagens sempre centradas; escolher alinhamento fica para depois)*
+- [x] Redimensionar pela borda, alinhar, legenda, visualizar em tela cheia (lightbox).
 - [x] Assets deduplicados por hash. *(thumbnails em background ficam para a Fase 7, junto com a performance)*
 - [x] Anexos genéricos (PDF, zip) como bloco de arquivo.
 
@@ -178,7 +178,7 @@ Fases 0 a 7 concluídas (o bloco toggle e o nome de arquivo em código ficaram
 para depois). Próximos:
 
 1. Repositório remoto, para a CI e o release rodarem (e testar o build de Linux).
-2. Pendências menores: bloco toggle, nome de arquivo em código, alinhamento de
-   imagem, miniaturas, limpeza de assets órfãos, tabelas, seleção arrastando o
-   mouse, editar atalhos, auto-update.
+2. Pendências menores: tabelas, miniaturas, seleção arrastando o mouse, editar
+   atalhos, auto-update. *(toggle, nome de arquivo, alinhamento de imagem e
+   limpeza de assets sem uso já feitos)*
 3. Fase 8 (compartilhamento e cloud), quando alinharmos.

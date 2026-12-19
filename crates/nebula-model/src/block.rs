@@ -70,10 +70,12 @@ pub enum BlockKind {
     Image,
     /// Anexo (PDF, zip…) guardado na biblioteca de assets.
     File,
+    /// Título que recolhe os blocos indentados logo abaixo dele.
+    Toggle,
 }
 
 impl BlockKind {
-    pub const ALL: [BlockKind; 13] = [
+    pub const ALL: [BlockKind; 14] = [
         BlockKind::Paragraph,
         BlockKind::Heading1,
         BlockKind::Heading2,
@@ -87,6 +89,7 @@ impl BlockKind {
         BlockKind::Divider,
         BlockKind::Image,
         BlockKind::File,
+        BlockKind::Toggle,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -104,6 +107,7 @@ impl BlockKind {
             BlockKind::Divider => "divider",
             BlockKind::Image => "image",
             BlockKind::File => "file",
+            BlockKind::Toggle => "toggle",
         }
     }
 
@@ -174,6 +178,39 @@ pub struct Block {
     pub width: f32,
     /// Imagem: largura e altura originais, para reservar o espaço.
     pub dimensions: Option<(u32, u32)>,
+    /// Toggle: os filhos estão escondidos.
+    pub collapsed: bool,
+    /// Código: nome do arquivo mostrado no cabeçalho (`src/main.rs`).
+    pub filename: String,
+    /// Imagem: alinhamento quando mais estreita que a coluna.
+    pub align: Align,
+}
+
+/// Alinhamento de uma imagem.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Align {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+impl Align {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Align::Left => "left",
+            Align::Center => "center",
+            Align::Right => "right",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        match text {
+            "left" => Align::Left,
+            "right" => Align::Right,
+            _ => Align::Center,
+        }
+    }
 }
 
 /// Um arquivo da biblioteca, para criar blocos de imagem ou anexo.
@@ -381,10 +418,19 @@ impl PageDoc {
             let id = self.insert_raw(start + offset, parsed.kind, parsed.indent, &parsed.text)?;
             let (_, map) = self.map_of(id)?;
             if parsed.checked {
-                map.insert("checked", true)?;
+                // Num toggle, "checked" do Markdown quer dizer recolhido.
+                let key = if parsed.kind == BlockKind::Toggle {
+                    "collapsed"
+                } else {
+                    "checked"
+                };
+                map.insert(key, true)?;
             }
             if !parsed.lang.is_empty() {
                 map.insert("lang", parsed.lang.as_str())?;
+            }
+            if !parsed.filename.is_empty() {
+                map.insert("filename", parsed.filename.as_str())?;
             }
             if !parsed.asset.is_empty() {
                 Self::write_asset(
@@ -512,6 +558,12 @@ impl PageDoc {
                 (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as u32, h as u32)),
                 _ => None,
             },
+            collapsed: matches!(
+                map.get("collapsed"),
+                Some(ValueOrContainer::Value(LoroValue::Bool(true)))
+            ),
+            filename: string("filename").unwrap_or_default(),
+            align: Align::parse(&string("align").unwrap_or_default()),
         })
     }
 
@@ -709,6 +761,50 @@ impl PageDoc {
         map.insert("width", width.clamp(MIN_IMAGE_WIDTH, 1.) as f64)?;
         self.commit();
         Ok(())
+    }
+
+    /// Nome de arquivo de um bloco de código (vazio tira).
+    pub fn set_filename(&mut self, id: BlockId, filename: &str) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("filename", filename.trim())?;
+        self.commit();
+        Ok(())
+    }
+
+    /// Alinhamento de uma imagem.
+    pub fn set_align(&mut self, id: BlockId, align: Align) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("align", align.as_str())?;
+        self.commit();
+        Ok(())
+    }
+
+    /// Recolhe ou expande um toggle.
+    pub fn set_collapsed(&mut self, id: BlockId, collapsed: bool) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("collapsed", collapsed)?;
+        self.commit();
+        Ok(())
+    }
+
+    /// Blocos escondidos por um toggle recolhido acima deles, por índice.
+    pub fn hidden_blocks(blocks: &[Block]) -> Vec<bool> {
+        let mut hidden = Vec::with_capacity(blocks.len());
+        let mut below: Option<u8> = None;
+        for block in blocks {
+            if let Some(level) = below {
+                if block.indent > level {
+                    hidden.push(true);
+                    continue;
+                }
+                below = None;
+            }
+            if block.kind == BlockKind::Toggle && block.collapsed {
+                below = Some(block.indent);
+            }
+            hidden.push(false);
+        }
+        hidden
     }
 
     pub fn set_wrap(&mut self, id: BlockId, wrap: bool) -> DocResult<()> {
@@ -1528,6 +1624,24 @@ mod tests {
             .unwrap();
         doc.set_link(ids[1], 19..23, Some("https://site")).unwrap();
         assert_eq!(doc.linked_pages(), [a, b]);
+    }
+
+    #[test]
+    fn collapsed_toggles_hide_their_children() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Toggle, 0, "Detalhes"),
+            (BlockKind::Paragraph, 1, "escondido"),
+            (BlockKind::Bullet, 2, "também"),
+            (BlockKind::Paragraph, 0, "visível"),
+        ]);
+        let toggle = doc.blocks()[0].id;
+        assert_eq!(PageDoc::hidden_blocks(&doc.blocks()), [false; 4]);
+        doc.set_collapsed(toggle, true).unwrap();
+        assert!(doc.block(toggle).unwrap().collapsed);
+        assert_eq!(
+            PageDoc::hidden_blocks(&doc.blocks()),
+            [false, true, true, false]
+        );
     }
 
     #[test]

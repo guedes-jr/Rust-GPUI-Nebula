@@ -14,7 +14,7 @@ mod page;
 pub mod templates;
 
 pub use block::{
-    AssetInfo, Block, BlockId, BlockKind, DocError, DocResult, MAX_INDENT, MIN_IMAGE_WIDTH,
+    Align, AssetInfo, Block, BlockId, BlockKind, DocError, DocResult, MAX_INDENT, MIN_IMAGE_WIDTH,
     PageDoc, markdown_shortcut,
 };
 pub use marks::{InlineShortcut, Mark, Marks, Span, covers, inline_shortcut, marks_at};

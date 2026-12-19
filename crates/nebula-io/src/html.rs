@@ -77,8 +77,16 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
     let mut out = String::new();
     // Listas abertas: (tag com atributos, nível).
     let mut open: Vec<(&'static str, u8)> = Vec::new();
+    // Toggles abertos (nível de cada um).
+    let mut toggles: Vec<u8> = Vec::new();
 
     for block in blocks {
+        // Sair de um toggle: fecha as listas de dentro dele e o <details>.
+        while toggles.last().is_some_and(|level| *level >= block.indent) {
+            close_lists(&mut out, &mut open, 0);
+            toggles.pop();
+            out.push_str("</div></details>\n");
+        }
         let list_tag = match block.kind {
             BlockKind::Bullet => Some("ul"),
             BlockKind::Todo => Some("ul class=\"tasks\""),
@@ -129,14 +137,27 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
             }
             BlockKind::Code => format!(
                 "<figure class=\"code\"><figcaption>{}</figcaption><pre><code class=\"language-{}\">{}</code></pre></figure>",
-                escape(language_label(&block.lang)),
+                if block.filename.is_empty() {
+                    escape(language_label(&block.lang))
+                } else {
+                    format!(
+                        "{} · {}",
+                        escape(&block.filename),
+                        escape(language_label(&block.lang))
+                    )
+                },
                 escape(&block.lang),
                 escape(&block.text)
             ),
             BlockKind::Divider => "<hr>".into(),
             BlockKind::Image => format!(
-                "<figure class=\"image\" style=\"width:{:.0}%\"><img src=\"{}\" alt=\"{}\">{}</figure>",
+                "<figure class=\"image\" style=\"width:{:.0}%;{}\"><img src=\"{}\" alt=\"{}\">{}</figure>",
                 block.width * 100.,
+                match block.align {
+                    nebula_model::Align::Left => "margin-left:0",
+                    nebula_model::Align::Center => "",
+                    nebula_model::Align::Right => "margin-right:0",
+                },
                 escape(&links.asset(&block.asset)),
                 escape(&block.text),
                 if block.text.is_empty() {
@@ -150,6 +171,13 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
                 escape(&links.asset(&block.asset)),
                 escape(&block.file_name)
             ),
+            BlockKind::Toggle => {
+                toggles.push(block.indent);
+                format!(
+                    "<details class=\"toggle\"{}><summary>{text}</summary><div class=\"toggle-body\">",
+                    if block.collapsed { "" } else { " open" }
+                )
+            }
             BlockKind::Bullet | BlockKind::Numbered | BlockKind::Todo => {
                 unreachable!("tratado acima")
             }
@@ -158,6 +186,9 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
         out.push('\n');
     }
     close_lists(&mut out, &mut open, 0);
+    for _ in toggles {
+        out.push_str("</div></details>\n");
+    }
     out
 }
 
@@ -200,6 +231,9 @@ ul.tasks { list-style: none; padding-left: 1.2em; }
 figure.image { margin: 1em auto; }
 figure.image img { width: 100%; border-radius: 6px; }
 figure.image figcaption { font-size: 13px; color: #6b6b78; margin-top: 4px; }
+details.toggle { margin: .4em 0; }
+details.toggle summary { cursor: pointer; }
+.toggle-body { padding-left: 1.4em; }
 nav.children { margin-top: 40px; font-size: 14px; }
 nav.children h4 { color: #8e8e9a; font-weight: 500; margin: 0 0 6px; }
 @media print {
@@ -324,6 +358,15 @@ mod tests {
         assert!(
             out.contains("<a class=\"page-link\" href=\"outra.html\">Guia</a>"),
             "{out}"
+        );
+    }
+
+    #[test]
+    fn toggles_wrap_their_children() {
+        let out = html("<details open><summary>Mais</summary>\n\n- dentro\n\n</details>\nfora");
+        assert_eq!(
+            out,
+            "<details class=\"toggle\" open><summary>Mais</summary><div class=\"toggle-body\">\n<ul><li>dentro</li></ul></div></details>\n<p>fora</p>\n"
         );
     }
 

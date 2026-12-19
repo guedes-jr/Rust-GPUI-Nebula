@@ -1901,4 +1901,54 @@ mod tests {
             "{stored}"
         );
     }
+
+    #[gpui_kit::test]
+    async fn cleaning_assets_keeps_what_pages_use(cx: &mut TestAppContext) {
+        let (window, workspace) = open(cx);
+        let (assets, roots) = workspace.read_with(cx, |this, _| {
+            (
+                this.assets.clone(),
+                this.tree.roots().map(|page| page.id).collect::<Vec<_>>(),
+            )
+        });
+        let used = assets.import_bytes(b"usada", "usada.png").unwrap();
+        let in_trash = assets.import_bytes(b"na lixeira", "lixeira.png").unwrap();
+        let cover = assets.import_bytes(b"capa", "capa.png").unwrap();
+        let orphan = assets.import_bytes(b"orfa", "orfa.pdf").unwrap();
+        let info = |asset: &nebula_storage::Asset| nebula_model::AssetInfo {
+            id: asset.id.clone(),
+            name: asset.name.clone(),
+            size: asset.size,
+            dimensions: None,
+        };
+        let (a, b) = (roots[3], roots[4]);
+        update(cx, window, &workspace, |this, window, cx| {
+            this.open_page(a, window, cx);
+            this.open_page(b, window, cx);
+            this.editors[&a].editor.update(cx, |editor, cx| {
+                editor
+                    .doc_mut()
+                    .insert_asset(0, nebula_model::BlockKind::Image, &info(&used))
+                    .unwrap();
+                cx.notify();
+            });
+            this.editors[&b].editor.update(cx, |editor, cx| {
+                editor
+                    .doc_mut()
+                    .insert_asset(0, nebula_model::BlockKind::File, &info(&in_trash))
+                    .unwrap();
+                cx.notify();
+            });
+            this.tree
+                .set_cover(roots[0], Some(format!("asset:{}", cover.id)))
+                .ok();
+            this.trash_page(b, window, cx);
+            this.clean_unused_assets(cx);
+        });
+        let left = assets.list();
+        assert!(left.contains(&used.id) && left.contains(&in_trash.id) && left.contains(&cover.id));
+        assert!(!left.contains(&orphan.id), "{left:?}");
+        let notice = workspace.read_with(cx, |this, _| this.notice.clone().unwrap());
+        assert!(notice.starts_with("1 arquivo"), "{notice}");
+    }
 }

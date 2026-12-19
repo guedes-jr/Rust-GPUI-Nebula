@@ -23,6 +23,8 @@ pub struct ParsedBlock {
     /// Imagem ou anexo apontando para `assets/<id>`.
     pub asset: String,
     pub file_name: String,
+    /// Código: `title="…"` da cerca.
+    pub filename: String,
 }
 
 impl ParsedBlock {
@@ -37,6 +39,7 @@ impl ParsedBlock {
             lang: String::new(),
             asset: String::new(),
             file_name: String::new(),
+            filename: String::new(),
         }
     }
 }
@@ -50,8 +53,16 @@ pub const ASSETS_PREFIX: &str = "assets/";
 pub fn to_markdown(blocks: &[Block]) -> String {
     let mut out = Vec::new();
     let mut counters: Vec<u32> = Vec::new();
+    // Toggles abertos (nível de cada um): os filhos ficam dentro do <details>.
+    let mut toggles: Vec<u8> = Vec::new();
     for block in blocks {
-        let level = block.indent as usize;
+        while toggles.last().is_some_and(|level| *level >= block.indent) {
+            toggles.pop();
+            out.push(String::new());
+            out.push("</details>".into());
+        }
+        // Dentro de um toggle a indentação conta a partir dele.
+        let level = block.indent.saturating_sub(toggles.len() as u8) as usize;
         let pad = "  ".repeat(level);
         let text = inline_to_markdown(&block.text, &block.spans);
         let line = match block.kind {
@@ -71,15 +82,33 @@ pub fn to_markdown(blocks: &[Block]) -> String {
             }
             BlockKind::Quote => quote(&text, ""),
             BlockKind::Callout => quote(&text, "💡 "),
-            BlockKind::Code => format!("```{}\n{}\n```", block.lang, block.text),
+            BlockKind::Code => {
+                let title = if block.filename.is_empty() {
+                    String::new()
+                } else {
+                    format!(" title=\"{}\"", block.filename.replace('"', "'"))
+                };
+                format!("```{}{title}\n{}\n```", block.lang, block.text)
+            }
             BlockKind::Divider => "---".into(),
             BlockKind::Image => format!("![{}]({ASSETS_PREFIX}{})", block.text, block.asset),
             BlockKind::File => format!("[{}]({ASSETS_PREFIX}{})", block.file_name, block.asset),
+            BlockKind::Toggle => {
+                toggles.push(block.indent);
+                format!(
+                    "<details{}><summary>{text}</summary>\n",
+                    if block.collapsed { "" } else { " open" }
+                )
+            }
         };
         if block.kind != BlockKind::Numbered {
             counters.truncate(level);
         }
         out.push(line);
+    }
+    for _ in toggles {
+        out.push(String::new());
+        out.push("</details>".into());
     }
     out.join("\n")
 }
@@ -132,16 +161,64 @@ fn inline_to_markdown(text: &str, spans: &[Span]) -> String {
 /// Lê Markdown como blocos. Linhas em branco separam parágrafos e não viram
 /// blocos.
 pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
-    let mut blocks = Vec::new();
+    let mut blocks: Vec<ParsedBlock> = Vec::new();
     let mut lines = text.lines().peekable();
+    // Toggles (<details>) abertos: o que vem dentro fica um nível abaixo.
+    let mut depth: u8 = 0;
+    let mut start = 0;
     while let Some(raw) = lines.next() {
+        // O que entrou na volta anterior ganha a profundidade dos toggles.
+        for block in &mut blocks[start..] {
+            block.indent = (block.indent + depth).min(MAX_INDENT);
+        }
+        start = blocks.len();
         let line = raw.trim_end();
         let trimmed = line.trim_start();
         if trimmed.is_empty() {
             continue;
         }
 
-        if let Some(lang) = trimmed.strip_prefix("```") {
+        if trimmed.starts_with("<details") {
+            let open = trimmed.contains(" open");
+            // O resumo costuma vir na mesma linha; se não, na seguinte.
+            let mut summary_line = trimmed.to_string();
+            if !summary_line.contains("<summary>")
+                && let Some(next) = lines.next()
+            {
+                summary_line = next.trim().to_string();
+            }
+            let summary = summary_line
+                .split_once("<summary>")
+                .map(|(_, rest)| rest.split("</summary>").next().unwrap_or(rest))
+                .unwrap_or("")
+                .trim();
+            let mut block = ParsedBlock::new(BlockKind::Toggle, 0, summary);
+            block.checked = !open;
+            blocks.push(block);
+            for block in &mut blocks[start..] {
+                block.indent = (block.indent + depth).min(MAX_INDENT);
+            }
+            start = blocks.len();
+            depth = depth.saturating_add(1);
+            continue;
+        }
+        if trimmed == "</details>" {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+
+        if let Some(info) = trimmed.strip_prefix("```") {
+            // "rust title=\"src/main.rs\"": linguagem e nome do arquivo.
+            let (lang, filename) = match info.split_once("title=") {
+                Some((lang, title)) => (
+                    lang.trim(),
+                    title
+                        .trim()
+                        .trim_matches(|c| c == '"' || c == '\'')
+                        .to_string(),
+                ),
+                None => (info.trim(), String::new()),
+            };
             let mut code = Vec::new();
             for next in lines.by_ref() {
                 if next.trim_start().starts_with("```") {
@@ -158,6 +235,7 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 lang: crate::code::normalize_language(lang).to_string(),
                 asset: String::new(),
                 file_name: String::new(),
+                filename,
             });
             continue;
         }
@@ -189,6 +267,9 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
         let spaces = line.len() - trimmed.len();
         let indent = ((spaces / 2) as u8).min(MAX_INDENT);
         blocks.push(parse_line(trimmed, indent));
+    }
+    for block in &mut blocks[start..] {
+        block.indent = (block.indent + depth).min(MAX_INDENT);
     }
     blocks
 }
@@ -279,6 +360,7 @@ pub fn parse_pasted(text: &str) -> Vec<ParsedBlock> {
             lang: lang.to_string(),
             asset: String::new(),
             file_name: String::new(),
+            filename: String::new(),
         }];
     }
     blocks
@@ -543,6 +625,41 @@ mod tests {
             parse_markdown("![x](https://site/x.png)")[0].kind,
             BlockKind::Paragraph
         );
+    }
+
+    #[test]
+    fn code_filenames_round_trip() {
+        let source = "```rust title=\"src/main.rs\"\nfn main() {}\n```";
+        let parsed = parse_markdown(source);
+        assert_eq!(
+            (parsed[0].lang.as_str(), parsed[0].filename.as_str()),
+            ("rust", "src/main.rs")
+        );
+        let doc = PageDoc::from_parsed(&parsed);
+        assert_eq!(to_markdown(&doc.blocks()), source);
+    }
+
+    #[test]
+    fn toggles_round_trip_as_details() {
+        let source = "<details open><summary>Detalhes</summary>\n\nTexto dentro\n- item\n  - sub\n\n</details>\nFora";
+        let parsed = parse_markdown(source);
+        assert_eq!(
+            kinds(&parsed),
+            [
+                (BlockKind::Toggle, 0, "Detalhes"),
+                (BlockKind::Paragraph, 1, "Texto dentro"),
+                (BlockKind::Bullet, 1, "item"),
+                (BlockKind::Bullet, 2, "sub"),
+                (BlockKind::Paragraph, 0, "Fora"),
+            ]
+        );
+        let doc = PageDoc::from_parsed(&parsed);
+        assert_eq!(to_markdown(&doc.blocks()), source);
+        // Fechado: sem "open", e volta recolhido.
+        let closed = PageDoc::from_parsed(&parse_markdown(
+            "<details><summary>X</summary>\n\ny\n\n</details>",
+        ));
+        assert!(closed.blocks()[0].collapsed);
     }
 
     #[test]
