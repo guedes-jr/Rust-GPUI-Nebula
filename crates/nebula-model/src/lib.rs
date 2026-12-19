@@ -13,7 +13,8 @@ mod marks;
 mod page;
 
 pub use block::{
-    Block, BlockId, BlockKind, DocError, DocResult, MAX_INDENT, PageDoc, markdown_shortcut,
+    AssetInfo, Block, BlockId, BlockKind, DocError, DocResult, MAX_INDENT, MIN_IMAGE_WIDTH,
+    PageDoc, markdown_shortcut,
 };
 pub use marks::{InlineShortcut, Mark, Marks, Span, covers, inline_shortcut, marks_at};
 

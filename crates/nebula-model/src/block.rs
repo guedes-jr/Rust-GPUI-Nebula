@@ -66,10 +66,14 @@ pub enum BlockKind {
     Callout,
     Code,
     Divider,
+    /// Imagem guardada na biblioteca de assets; o texto é a legenda.
+    Image,
+    /// Anexo (PDF, zip…) guardado na biblioteca de assets.
+    File,
 }
 
 impl BlockKind {
-    pub const ALL: [BlockKind; 11] = [
+    pub const ALL: [BlockKind; 13] = [
         BlockKind::Paragraph,
         BlockKind::Heading1,
         BlockKind::Heading2,
@@ -81,6 +85,8 @@ impl BlockKind {
         BlockKind::Callout,
         BlockKind::Code,
         BlockKind::Divider,
+        BlockKind::Image,
+        BlockKind::File,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -96,6 +102,8 @@ impl BlockKind {
             BlockKind::Callout => "callout",
             BlockKind::Code => "code",
             BlockKind::Divider => "divider",
+            BlockKind::Image => "image",
+            BlockKind::File => "file",
         }
     }
 
@@ -124,7 +132,12 @@ impl BlockKind {
 
     /// O bloco tem texto editável.
     pub fn has_text(self) -> bool {
-        self != BlockKind::Divider
+        !matches!(self, BlockKind::Divider | BlockKind::File)
+    }
+
+    /// Imagem ou anexo: o bloco aponta para um asset.
+    pub fn has_asset(self) -> bool {
+        matches!(self, BlockKind::Image | BlockKind::File)
     }
 
     /// Tipo do bloco criado com Enter no fim deste.
@@ -152,7 +165,28 @@ pub struct Block {
     pub spans: Vec<Span>,
     /// Código: quebrar linhas longas em vez de rolar para o lado.
     pub wrap: bool,
+    /// Imagem ou anexo: o id na biblioteca de assets (`hash.ext`).
+    pub asset: String,
+    /// Anexo: nome original e tamanho em bytes.
+    pub file_name: String,
+    pub file_size: u64,
+    /// Imagem: largura como fração da coluna (0.15–1).
+    pub width: f32,
+    /// Imagem: largura e altura originais, para reservar o espaço.
+    pub dimensions: Option<(u32, u32)>,
 }
+
+/// Um arquivo da biblioteca, para criar blocos de imagem ou anexo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetInfo {
+    pub id: String,
+    pub name: String,
+    pub size: u64,
+    pub dimensions: Option<(u32, u32)>,
+}
+
+/// Largura mínima de uma imagem, como fração da coluna.
+pub const MIN_IMAGE_WIDTH: f32 = 0.15;
 
 /// Erros do documento.
 #[derive(Debug)]
@@ -352,6 +386,17 @@ impl PageDoc {
             if !parsed.lang.is_empty() {
                 map.insert("lang", parsed.lang.as_str())?;
             }
+            if !parsed.asset.is_empty() {
+                Self::write_asset(
+                    &map,
+                    &AssetInfo {
+                        id: parsed.asset.clone(),
+                        name: parsed.file_name.clone(),
+                        size: 0,
+                        dimensions: None,
+                    },
+                )?;
+            }
             Self::apply_spans(&Self::text_of(&map)?, &parsed.spans, 0)?;
             ids.push(id);
         }
@@ -421,6 +466,10 @@ impl PageDoc {
             }
             _ => None,
         };
+        let int = |key: &str| match map.get(key) {
+            Some(ValueOrContainer::Value(LoroValue::I64(value))) => Some(value),
+            _ => None,
+        };
         let id = Uuid::parse_str(&string("id")?).ok().map(BlockId)?;
         let indent = match map.get("indent") {
             Some(ValueOrContainer::Value(LoroValue::I64(value))) => {
@@ -450,6 +499,19 @@ impl PageDoc {
                 map.get("wrap"),
                 Some(ValueOrContainer::Value(LoroValue::Bool(true)))
             ),
+            asset: string("asset").unwrap_or_default(),
+            file_name: string("file_name").unwrap_or_default(),
+            file_size: int("file_size").unwrap_or(0).max(0) as u64,
+            width: match map.get("width") {
+                Some(ValueOrContainer::Value(LoroValue::Double(width))) => {
+                    (width as f32).clamp(MIN_IMAGE_WIDTH, 1.)
+                }
+                _ => 1.,
+            },
+            dimensions: match (int("img_w"), int("img_h")) {
+                (Some(w), Some(h)) if w > 0 && h > 0 => Some((w as u32, h as u32)),
+                _ => None,
+            },
         })
     }
 
@@ -599,6 +661,40 @@ impl PageDoc {
         Ok(())
     }
 
+    /// Bloco de imagem (ou de anexo) para `asset`, na posição `index`.
+    pub fn insert_asset(
+        &mut self,
+        index: usize,
+        kind: BlockKind,
+        asset: &AssetInfo,
+    ) -> DocResult<BlockId> {
+        let index = index.min(self.len());
+        let id = self.insert_raw(index, kind, 0, "")?;
+        let (_, map) = self.map_of(id)?;
+        Self::write_asset(&map, asset)?;
+        self.commit();
+        Ok(id)
+    }
+
+    fn write_asset(map: &LoroMap, asset: &AssetInfo) -> DocResult<()> {
+        map.insert("asset", asset.id.as_str())?;
+        map.insert("file_name", asset.name.as_str())?;
+        map.insert("file_size", asset.size as i64)?;
+        if let Some((width, height)) = asset.dimensions {
+            map.insert("img_w", width as i64)?;
+            map.insert("img_h", height as i64)?;
+        }
+        Ok(())
+    }
+
+    /// Largura da imagem como fração da coluna.
+    pub fn set_image_width(&mut self, id: BlockId, width: f32) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("width", width.clamp(MIN_IMAGE_WIDTH, 1.) as f64)?;
+        self.commit();
+        Ok(())
+    }
+
     pub fn set_wrap(&mut self, id: BlockId, wrap: bool) -> DocResult<()> {
         let (_, map) = self.map_of(id)?;
         map.insert("wrap", wrap)?;
@@ -681,6 +777,10 @@ impl PageDoc {
         }
         let previous_map = self.map_at(index - 1).ok_or(DocError::BlockNotFound(id))?;
         let previous = Self::read(&previous_map).ok_or(DocError::BlockNotFound(id))?;
+        if previous.kind.has_asset() {
+            // Imagens e anexos não recebem o texto (nem somem com Backspace).
+            return Ok(None);
+        }
         if !previous.kind.has_text() {
             // Uma divisória não recebe texto: some, e o cursor fica onde está.
             self.list().delete(index - 1, 1)?;
@@ -1366,6 +1466,34 @@ mod tests {
         // B depois de A2 (sem filhos) entra no nível de A2: vira filho de A.
         assert!(doc.move_with_children(b, a2, true).unwrap());
         assert_eq!(outline(&doc)[3], (1, "B".to_string()));
+    }
+
+    #[test]
+    fn asset_blocks_keep_their_file_and_size() {
+        let mut doc = PageDoc::new();
+        let asset = AssetInfo {
+            id: "ab12.png".into(),
+            name: "print.png".into(),
+            size: 2048,
+            dimensions: Some((800, 400)),
+        };
+        let id = doc.insert_asset(1, BlockKind::Image, &asset).unwrap();
+        doc.set_text(id, "Tela inicial").unwrap();
+        doc.set_image_width(id, 0.05).unwrap();
+        let block = PageDoc::from_snapshot(&doc.snapshot())
+            .unwrap()
+            .block(id)
+            .unwrap();
+        assert_eq!(block.kind, BlockKind::Image);
+        assert_eq!((block.asset.as_str(), block.file_size), ("ab12.png", 2048));
+        assert_eq!(block.dimensions, Some((800, 400)));
+        assert_eq!(block.width, MIN_IMAGE_WIDTH, "largura mínima");
+        assert_eq!(
+            doc.plain_text(),
+            "\nTela inicial",
+            "a legenda entra na busca"
+        );
+        assert!(BlockKind::Image.has_text() && !BlockKind::File.has_text());
     }
 
     #[test]

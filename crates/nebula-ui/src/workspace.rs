@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use nebula_editor::{EditorEvent, PageEditor};
 use nebula_model::{PageDoc, PageId, PageTree, Placement};
-use nebula_storage::Store;
+use nebula_storage::{AssetLibrary, Store};
 use nebula_theme::{color, palette::*};
 
 pub(crate) use crate::tabs::Route;
@@ -63,6 +63,8 @@ pub struct Workspace {
     pub(crate) focus_handle: FocusHandle,
     pub(crate) tree: PageTree,
     store: Store,
+    /// Onde ficam as imagens e os anexos das páginas.
+    assets: AssetLibrary,
     pub(crate) tabs: Tabs,
     pub(crate) expanded: HashSet<PageId>,
     sidebar_open: bool,
@@ -80,7 +82,12 @@ pub struct Workspace {
 impl Workspace {
     /// Abre o workspace guardado em `store`, com as abas da última sessão. Num
     /// arquivo novo, cria as páginas iniciais.
-    pub fn new(mut store: Store, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        mut store: Store,
+        assets: AssetLibrary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
@@ -130,6 +137,7 @@ impl Workspace {
             focus_handle,
             tree,
             store,
+            assets,
             tabs,
             expanded: HashSet::new(),
             sidebar_open: true,
@@ -270,9 +278,10 @@ impl Workspace {
                 PageDoc::new()
             }
         };
-        let editor = cx.new(|cx| PageEditor::new(doc, window, cx));
+        let assets = self.assets.clone();
+        let editor = cx.new(|cx| PageEditor::new(doc, assets, window, cx));
         let subscription = cx.subscribe_in(&editor, window, move |this, _, event, window, cx| {
-            this.on_editor_event(id, *event, window, cx)
+            this.on_editor_event(id, event.clone(), window, cx)
         });
         self.editors.insert(
             id,
@@ -291,6 +300,10 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match event {
+            EditorEvent::Error(message) => {
+                self.save_error = Some(message);
+                cx.notify();
+            }
             EditorEvent::Changed => {
                 self.dirty_content.insert(id);
                 self.changed(cx);
@@ -772,12 +785,16 @@ mod tests {
         open_with(cx, Store::open_in_memory().unwrap())
     }
 
+    fn test_assets() -> AssetLibrary {
+        AssetLibrary::new(std::env::temp_dir().join(format!("nebula-ui-test-{}", PageId::new())))
+    }
+
     fn open_with(cx: &mut TestAppContext, store: Store) -> (WindowHandle<Root>, Entity<Workspace>) {
         cx.update(gpui_kit::init);
         cx.update(nebula_editor::init);
         let mut workspace = None;
         let window = cx.open_window(size(px(1100.), px(760.)), |window, cx| {
-            let view = cx.new(|cx| Workspace::new(store, window, cx));
+            let view = cx.new(|cx| Workspace::new(store, test_assets(), window, cx));
             workspace = Some(view.clone());
             Root::new(view, window, cx)
         });

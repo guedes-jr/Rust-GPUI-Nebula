@@ -1,13 +1,16 @@
+mod media;
+
 use std::{
     collections::{HashMap, HashSet},
     ops::RangeInclusive,
+    path::PathBuf,
     time::Duration,
 };
 
 use gpui_kit::{
-    AnyElement, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, FontWeight, IntoElement,
-    KeyDownEvent, ParentElement, Render, SharedString, Styled, Subscription, Task,
-    TestSupportExt as _, Window,
+    AnyElement, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    FontWeight, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, Styled,
+    Subscription, Task, TestSupportExt as _, Window,
     component::{
         Icon, IconName, Sizable, h_flex,
         input::{
@@ -28,8 +31,10 @@ use nebula_model::{
     markdown::{parse_pasted, to_markdown},
     markdown_shortcut,
 };
+use nebula_storage::AssetLibrary;
 use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
 
+use self::media::Placement;
 use crate::{
     field::Field,
     format::{self, EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike},
@@ -77,8 +82,10 @@ const INDENT_WIDTH: f32 = 24.;
 const TEXTAREA_INSET: f32 = 4.;
 
 /// O que o editor avisa a quem o hospeda.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EditorEvent {
+    /// Algo deu errado (por exemplo, ao anexar um arquivo).
+    Error(SharedString),
     /// O conteúdo mudou: grave quando puder.
     Changed,
     /// ⌘[ / ⌘] dentro de um bloco: o campo de texto usaria para indentar texto,
@@ -133,6 +140,10 @@ pub struct PageEditor {
     copied_reset: Option<Task<()>>,
     /// Blocos de código longos abertos por inteiro.
     expanded_code: HashSet<BlockId>,
+    /// Onde ficam as imagens e os anexos.
+    assets: AssetLibrary,
+    /// Imagem aberta em tela cheia.
+    lightbox: Option<PathBuf>,
 }
 
 /// Slash menu aberto num bloco.
@@ -147,9 +158,17 @@ struct SlashMenu {
 impl EventEmitter<EditorEvent> for PageEditor {}
 
 impl PageEditor {
-    pub fn new(doc: PageDoc, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Editor para `doc`, guardando imagens e anexos em `assets`.
+    pub fn new(
+        doc: PageDoc,
+        assets: AssetLibrary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let mut this = Self {
             doc,
+            assets,
+            lightbox: None,
             rows: Vec::new(),
             focused: None,
             slash: None,
@@ -688,10 +707,15 @@ impl PageEditor {
         if self.link_edit.is_some() {
             return;
         }
-        let Some(row) = self.row(id) else {
+        if self
+            .row(id)
+            .is_none_or(|row| row.block.kind == BlockKind::Code)
+        {
             return;
-        };
-        if row.block.kind == BlockKind::Code {
+        }
+        // Imagens (prints) e arquivos copiados viram blocos de imagem/anexo.
+        if self.paste_files(id, window, cx) {
+            cx.stop_propagation();
             return;
         }
         let Some(pasted) = cx.read_from_clipboard().and_then(|item| item.text()) else {
@@ -705,11 +729,11 @@ impl PageEditor {
             return;
         }
         cx.stop_propagation();
-        let block = row.block.clone();
-        let range = row.input.selected_range(cx);
         let Some(index) = self.row_index(id) else {
             return;
         };
+        let block = self.rows[index].block.clone();
+        let range = self.rows[index].input.selected_range(cx);
         if self.paste_blocks(&block, index, range, parsed).is_ok() {
             self.sync(window, cx);
             if let Some((last, offset)) = self.pending_focus.take() {
@@ -1102,6 +1126,19 @@ impl PageEditor {
         let end = cursor.clamp(menu.start + 1, text.len());
         text.replace_range(menu.start..end, "");
 
+        if item.kind.has_asset() {
+            // "/imagem" e "/arquivo" abrem o seletor; o bloco vazio dá lugar ao arquivo.
+            self.doc.set_text(id, &text).ok();
+            self.sync(window, cx);
+            let placement = if text.trim().is_empty() && row_kind_is_paragraph(&self.doc, id) {
+                Placement::Replace(id)
+            } else {
+                Placement::After(id)
+            };
+            self.pick_files(placement, window, cx);
+            return;
+        }
+
         self.doc.checkpoint();
         let mut focus = (id, menu.start);
         let result = self.doc.set_text(id, &text).and_then(|()| {
@@ -1181,6 +1218,12 @@ impl PageEditor {
             return;
         };
         let block = row.block.clone();
+        // Enter na legenda de uma imagem continua num parágrafo abaixo.
+        if block.kind == BlockKind::Image && !action.shift {
+            cx.stop_propagation();
+            self.paragraph_after(id, window, cx);
+            return;
+        }
         // ⌘Enter num bloco de código sai dele: um parágrafo novo logo abaixo.
         if block.kind == BlockKind::Code && action.secondary {
             cx.stop_propagation();
@@ -1239,6 +1282,17 @@ impl PageEditor {
         }
         cx.stop_propagation();
         let block = row.block.clone();
+        let index = self.row_index(id).unwrap_or(0);
+        // Imagens e anexos não se desfazem com Backspace: primeiro ficam
+        // selecionados, e outro Backspace apaga.
+        if block.kind == BlockKind::Image {
+            self.select_blocks(index, index, window, cx);
+            return;
+        }
+        if index > 0 && self.rows[index - 1].block.kind.has_asset() && block.text.is_empty() {
+            self.select_blocks(index - 1, index - 1, window, cx);
+            return;
+        }
 
         self.doc.checkpoint();
         // No começo de um bloco: primeiro vira parágrafo, depois desindenta,
@@ -1526,6 +1580,16 @@ impl PageEditor {
                         this.drop_block(dragged.id, id, after, window, cx)
                     }),
                 )
+                // Arquivos soltos do Finder entram antes ou depois deste bloco.
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                    cx.stop_propagation();
+                    let placement = if after {
+                        Placement::After(id)
+                    } else {
+                        Placement::Before(id)
+                    };
+                    this.drop_paths(paths, placement, window, cx)
+                }))
         };
         let line = color(ACCENT_VIOLET);
 
@@ -1556,12 +1620,18 @@ impl PageEditor {
                     .top_0()
                     .drag_over::<DraggedBlock>(move |style, _, _, _| {
                         style.border_t_2().border_color(line)
+                    })
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                        style.border_t_2().border_color(line)
                     }),
             )
             .child(
                 zone("drop-after", true)
                     .bottom_0()
                     .drag_over::<DraggedBlock>(move |style, _, _, _| {
+                        style.border_b_2().border_color(line)
+                    })
+                    .drag_over::<ExternalPaths>(move |style, _, _, _| {
                         style.border_b_2().border_color(line)
                     }),
             )
@@ -1574,6 +1644,15 @@ impl PageEditor {
         let id = block.id;
         let indent = px(block.indent as f32 * INDENT_WIDTH);
 
+        if block.kind == BlockKind::File {
+            return h_flex()
+                .id(("block", index))
+                .test_support()
+                .pl(indent)
+                .py_1()
+                .child(self.render_file(index))
+                .into_any_element();
+        }
         if block.kind == BlockKind::Divider {
             return div()
                 .id(("block", index))
@@ -1750,6 +1829,7 @@ impl PageEditor {
                     this.child(self.render_language_picker(id, &block.lang, cx))
                 })
                 .into_any_element(),
+            BlockKind::Image => self.render_image(index, content.into_any_element(), cx),
             _ => content.into_any_element(),
         };
 
@@ -2176,7 +2256,8 @@ impl PageEditor {
 }
 
 impl Render for PageEditor {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lightbox = self.render_lightbox(window, cx);
         // Numeração das listas: conta por nível; outro tipo de bloco no mesmo
         // nível (ou acima) recomeça a contagem.
         let mut counters: Vec<u32> = Vec::new();
@@ -2210,6 +2291,16 @@ impl Render for PageEditor {
             } else {
                 crate::EDITOR_CONTEXT
             })
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if this.lightbox.take().is_some() {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            // Arquivos soltos fora dos blocos vão para o fim da página.
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.drop_paths(paths, Placement::End, window, cx)
+            }))
             .on_action(cx.listener(|this, _: &crate::IndentBlocks, window, cx| {
                 this.indent_selection(1, window, cx)
             }))
@@ -2239,7 +2330,13 @@ impl Render for PageEditor {
                 cx.listener(|this, _: &Redo, window, cx| this.undo_or_redo(true, window, cx)),
             )
             .children(rows)
+            .children(lightbox)
     }
+}
+
+fn row_kind_is_paragraph(doc: &PageDoc, id: BlockId) -> bool {
+    doc.block(id)
+        .is_some_and(|block| block.kind == BlockKind::Paragraph)
 }
 
 fn marker_box(line_height: f32) -> gpui_kit::Div {
@@ -2296,6 +2393,12 @@ impl TextStyle {
                 color: TEXT_SECONDARY,
                 ..body
             },
+            BlockKind::Image => Self {
+                size: 13.,
+                line_height: 20.,
+                color: TEXT_MUTED,
+                ..body
+            },
             BlockKind::Code => Self {
                 size: 13.,
                 line_height: 21.,
@@ -2320,21 +2423,29 @@ fn placeholder(kind: BlockKind, focused: bool) -> &'static str {
         BlockKind::Callout => "Destaque",
         BlockKind::Code => "Código",
         BlockKind::Paragraph if focused => "Escreva, ou digite / para escolher o tipo de bloco",
-        BlockKind::Paragraph | BlockKind::Divider => "",
+        BlockKind::Image if focused => "Escreva uma legenda",
+        BlockKind::Paragraph | BlockKind::Divider | BlockKind::Image | BlockKind::File => "",
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, WindowHandle, base::Root, size, test::TestWindowExt as _};
 
-    fn open(cx: &mut TestAppContext, doc: PageDoc) -> (WindowHandle<Root>, Entity<PageEditor>) {
+    pub(crate) fn open(
+        cx: &mut TestAppContext,
+        doc: PageDoc,
+    ) -> (WindowHandle<Root>, Entity<PageEditor>) {
         cx.update(gpui_kit::init);
         cx.update(crate::init);
         let mut editor = None;
         let window = cx.open_window(size(px(900.), px(700.)), |window, cx| {
-            let view = cx.new(|cx| PageEditor::new(doc, window, cx));
+            let assets = AssetLibrary::new(std::env::temp_dir().join(format!(
+                "nebula-editor-test-{}",
+                nebula_model::PageId::new()
+            )));
+            let view = cx.new(|cx| PageEditor::new(doc, assets, window, cx));
             editor = Some(view.clone());
             let page = cx.new(|_| Page(view));
             Root::new(page, window, cx)
@@ -2360,7 +2471,7 @@ mod tests {
 
     /// Digita `text` e aperta `keys` em ordem; cada item é texto ou uma tecla
     /// entre colchetes, como `"[enter]"`.
-    fn type_keys(cx: &mut TestAppContext, window: WindowHandle<Root>, steps: &[&str]) {
+    pub(crate) fn type_keys(cx: &mut TestAppContext, window: WindowHandle<Root>, steps: &[&str]) {
         for step in steps {
             cx.update_window(window.into(), |_, window, cx| {
                 window.render_frame(cx);
@@ -2542,7 +2653,7 @@ mod tests {
         let seen = events.clone();
         cx.update(|cx| {
             cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
-                seen.borrow_mut().push(*event)
+                seen.borrow_mut().push(event.clone())
             })
             .detach()
         });
@@ -2824,7 +2935,7 @@ mod tests {
         let seen = events.clone();
         cx.update(|cx| {
             cx.subscribe(&editor, move |_, event: &EditorEvent, _| {
-                seen.borrow_mut().push(*event)
+                seen.borrow_mut().push(event.clone())
             })
             .detach()
         });

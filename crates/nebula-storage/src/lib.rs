@@ -3,6 +3,10 @@
 //! Guarda a árvore de páginas, o conteúdo de cada página (snapshot Loro) e
 //! configurações. Os assets e o índice FTS5 entram em migrações seguintes.
 
+mod assets;
+
+pub use assets::{Asset, AssetLibrary, MAX_ASSET_SIZE, is_image_name};
+
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};

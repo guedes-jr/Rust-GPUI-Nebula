@@ -16,7 +16,7 @@ pub(crate) struct SlashItem {
     keywords: &'static str,
 }
 
-pub(crate) const ITEMS: [SlashItem; 11] = [
+pub(crate) const ITEMS: [SlashItem; 13] = [
     SlashItem {
         kind: BlockKind::Paragraph,
         label: "Texto",
@@ -86,6 +86,20 @@ pub(crate) const ITEMS: [SlashItem; 11] = [
         hint: "Bloco de código",
         glyph: "{}",
         keywords: "code snippet programa",
+    },
+    SlashItem {
+        kind: BlockKind::Image,
+        label: "Imagem",
+        hint: "Enviar uma imagem (ou cole um print)",
+        glyph: "🖼",
+        keywords: "foto print screenshot png jpg figura",
+    },
+    SlashItem {
+        kind: BlockKind::File,
+        label: "Arquivo",
+        hint: "Anexar um arquivo",
+        glyph: "📎",
+        keywords: "anexo pdf zip documento upload",
     },
     SlashItem {
         kind: BlockKind::Divider,

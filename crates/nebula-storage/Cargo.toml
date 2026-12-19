@@ -11,6 +11,8 @@ nebula-model.workspace = true
 anyhow.workspace = true
 dirs = "6"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+blake3 = "1.8.9"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 
 [lints]
 workspace = true

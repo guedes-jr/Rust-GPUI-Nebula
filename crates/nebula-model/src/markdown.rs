@@ -20,6 +20,9 @@ pub struct ParsedBlock {
     pub spans: Vec<Span>,
     pub checked: bool,
     pub lang: String,
+    /// Imagem ou anexo apontando para `assets/<id>`.
+    pub asset: String,
+    pub file_name: String,
 }
 
 impl ParsedBlock {
@@ -32,9 +35,14 @@ impl ParsedBlock {
             spans,
             checked: false,
             lang: String::new(),
+            asset: String::new(),
+            file_name: String::new(),
         }
     }
 }
+
+/// Caminho, no Markdown, dos arquivos da biblioteca de assets.
+pub const ASSETS_PREFIX: &str = "assets/";
 
 // Escrita
 
@@ -65,6 +73,8 @@ pub fn to_markdown(blocks: &[Block]) -> String {
             BlockKind::Callout => quote(&text, "💡 "),
             BlockKind::Code => format!("```{}\n{}\n```", block.lang, block.text),
             BlockKind::Divider => "---".into(),
+            BlockKind::Image => format!("![{}]({ASSETS_PREFIX}{})", block.text, block.asset),
+            BlockKind::File => format!("[{}]({ASSETS_PREFIX}{})", block.file_name, block.asset),
         };
         if block.kind != BlockKind::Numbered {
             counters.truncate(level);
@@ -146,6 +156,8 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 spans: Vec::new(),
                 checked: false,
                 lang: crate::code::normalize_language(lang).to_string(),
+                asset: String::new(),
+                file_name: String::new(),
             });
             continue;
         }
@@ -181,7 +193,38 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
     blocks
 }
 
+/// `![legenda](assets/id)` ou `[nome](assets/id)` sozinhos na linha.
+fn parse_asset(line: &str) -> Option<ParsedBlock> {
+    let (image, rest) = match line.strip_prefix('!') {
+        Some(rest) => (true, rest),
+        None => (false, line),
+    };
+    let inner = rest.strip_prefix('[')?;
+    let (label, target) = inner.split_once("](")?;
+    let id = target.strip_suffix(')')?.strip_prefix(ASSETS_PREFIX)?;
+    if id.is_empty() || id.contains(['/', ' ']) {
+        return None;
+    }
+    let mut block = ParsedBlock::new(
+        if image {
+            BlockKind::Image
+        } else {
+            BlockKind::File
+        },
+        0,
+        if image { label } else { "" },
+    );
+    block.asset = id.to_string();
+    if !image {
+        block.file_name = label.to_string();
+    }
+    Some(block)
+}
+
 fn parse_line(line: &str, indent: u8) -> ParsedBlock {
+    if let Some(block) = parse_asset(line) {
+        return block;
+    }
     for (prefix, kind) in [
         ("### ", BlockKind::Heading3),
         ("## ", BlockKind::Heading2),
@@ -234,6 +277,8 @@ pub fn parse_pasted(text: &str) -> Vec<ParsedBlock> {
             spans: Vec::new(),
             checked: false,
             lang: lang.to_string(),
+            asset: String::new(),
+            file_name: String::new(),
         }];
     }
     blocks
@@ -478,6 +523,26 @@ mod tests {
         // Prosa e Markdown continuam como antes.
         assert_eq!(parse_pasted("Uma linha.\nOutra linha.").len(), 2);
         assert_eq!(parse_pasted("- a\n- b")[0].kind, BlockKind::Bullet);
+    }
+
+    #[test]
+    fn images_and_files_round_trip() {
+        let source = "![Tela de login](assets/ab12.png)\n[manual.pdf](assets/cd34.pdf)";
+        let parsed = parse_markdown(source);
+        assert_eq!(parsed[0].kind, BlockKind::Image);
+        assert_eq!(
+            (parsed[0].asset.as_str(), parsed[0].text.as_str()),
+            ("ab12.png", "Tela de login")
+        );
+        assert_eq!(parsed[1].kind, BlockKind::File);
+        assert_eq!(parsed[1].file_name, "manual.pdf");
+        let doc = PageDoc::from_parsed(&parsed);
+        assert_eq!(to_markdown(&doc.blocks()), source);
+        // Imagem de fora da biblioteca não vira bloco de imagem.
+        assert_eq!(
+            parse_markdown("![x](https://site/x.png)")[0].kind,
+            BlockKind::Paragraph
+        );
     }
 
     #[test]

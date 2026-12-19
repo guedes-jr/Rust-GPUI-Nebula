@@ -17,6 +17,8 @@ cargo fmt --all
 O workspace fica em `~/Library/Application Support/Nebula/` (macOS) ou
 `~/.local/share/nebula/` (Linux). Para usar outro arquivo:
 `NEBULA_WORKSPACE=/caminho/teste.nebula cargo run -p nebula-app`.
+Imagens e anexos ficam na pasta `assets/` ao lado do arquivo do workspace,
+com o hash do conteúdo como nome.
 
 ## Toolchain
 

@@ -117,11 +117,11 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Linguagens iniciais: Rust, Python, TS/JS, Go, Bash, SQL, JSON, YAML, TOML, HTML/CSS, Dockerfile. *(Dockerfile sem gramática: detecta, mas mostra sem cores)*
 
 ### Fase 4 — Imagens e arquivos (≈1–2 semanas)
-- [ ] Colar imagem da área de transferência (prints de tela) → cria o bloco de imagem na hora.
-- [ ] Drag & drop de arquivos do Finder/Nautilus.
-- [ ] Redimensionar pela borda, alinhar, legenda, visualizar em tela cheia (lightbox).
-- [ ] Assets deduplicados por hash, thumbnails gerados em background.
-- [ ] Anexos genéricos (PDF, zip) como bloco de arquivo.
+- [x] Colar imagem da área de transferência (prints de tela) → cria o bloco de imagem na hora.
+- [x] Drag & drop de arquivos do Finder/Nautilus.
+- [x] Redimensionar pela borda, alinhar, legenda, visualizar em tela cheia (lightbox). *(imagens sempre centradas; escolher alinhamento fica para depois)*
+- [x] Assets deduplicados por hash. *(thumbnails em background ficam para a Fase 7, junto com a performance)*
+- [x] Anexos genéricos (PDF, zip) como bloco de arquivo.
 
 ### Fase 5 — Organização e busca (≈1 semana)
 - [ ] Busca global FTS5 (texto + código), com destaque dos termos.
@@ -174,8 +174,8 @@ Nada de copiar código ou assets proprietários.
 
 ## 7. Próximos passos imediatos
 
-Fases 0 a 3 concluídas (o bloco toggle e o nome de arquivo em código ficaram
+Fases 0 a 4 concluídas (o bloco toggle e o nome de arquivo em código ficaram
 para depois). Próximos:
 
-1. Fase 4: imagens e arquivos.
+1. Fase 5: busca global, links entre páginas, recentes, ícone/capa, templates.
 2. Repositório remoto, para a CI rodar.

@@ -5,7 +5,7 @@ use gpui_kit::{
     component::TitleBar, prelude::*, px, size,
 };
 use nebula_editor::{EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike};
-use nebula_storage::Store;
+use nebula_storage::{AssetLibrary, Store};
 use nebula_ui::{
     ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenTrash, PreviousTab,
     ToggleCommandPalette, ToggleSidebar, WORKSPACE_CONTEXT, Workspace,
@@ -137,15 +137,20 @@ fn set_menus(cx: &mut App) {
     ]);
 }
 
-/// Abre o workspace padrão. Se o arquivo não abrir, segue só em memória para o
-/// app continuar usável, e avisa no terminal.
-fn open_store() -> Store {
-    let opened = nebula_storage::default_workspace_path().and_then(|path| Store::open(&path));
+/// Abre o workspace padrão e a pasta de assets ao lado dele. Se o arquivo não
+/// abrir, segue só em memória (com assets numa pasta temporária) para o app
+/// continuar usável, e avisa no terminal.
+fn open_store() -> (Store, AssetLibrary) {
+    let opened = nebula_storage::default_workspace_path()
+        .and_then(|path| Ok((Store::open(&path)?, AssetLibrary::for_workspace(&path))));
     match opened {
-        Ok(store) => store,
+        Ok(opened) => opened,
         Err(error) => {
             eprintln!("nebula: workspace indisponível, usando um temporário: {error:#}");
-            Store::open_in_memory().expect("SQLite em memória sempre abre")
+            (
+                Store::open_in_memory().expect("SQLite em memória sempre abre"),
+                AssetLibrary::new(std::env::temp_dir().join("nebula-assets")),
+            )
         }
     }
 }
@@ -161,8 +166,8 @@ fn open_main_window(cx: &mut App) {
 
     gpui_kit::open_window(options, cx, |window, cx| {
         window.set_window_title("Nebula");
-        let store = open_store();
-        cx.new(|cx| Workspace::new(store, window, cx))
+        let (store, assets) = open_store();
+        cx.new(|cx| Workspace::new(store, assets, window, cx))
     })
     .detach_and_log_err(cx);
 }
