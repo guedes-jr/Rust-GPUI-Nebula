@@ -141,6 +141,10 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Builds `.dmg` (macOS, com assinatura e notarização) e `AppImage`/`.deb` (Linux). *(scripts em `scripts/`; assinatura/notarização precisam de uma conta Apple Developer; o build de Linux roda na CI de release e ainda não foi testado numa máquina Linux)*
 - [ ] Auto-update (fase opcional).
 
+### Melhorias pós-MVP
+- [x] Blocos de código mostram até 50 linhas inteiros; acima disso começam recolhidos, com "Mostrar todas as N linhas".
+- [x] Colunas: arrastar um bloco para a direita de outro põe os dois lado a lado (até 5 colunas); soltar acima/abaixo de um bloco de coluna entra nela, e a última coluna esvaziada desfaz o grupo. *(no Markdown/HTML exportado as colunas saem uma embaixo da outra)*
+
 ### Fase 8 — Compartilhamento e cloud (a alinhar depois)
 Já preparado pela escolha do Loro e pelo isolamento em `nebula-sync`:
 - Publicar página como link público (HTML estático gerado pelo `nebula-io`).

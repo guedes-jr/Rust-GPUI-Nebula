@@ -30,9 +30,9 @@ use gpui_kit::{
     px,
 };
 use nebula_model::{
-    Block, BlockId, BlockKind, Mark, PageDoc,
+    Block, BlockId, BlockKind, ColumnGroup, Mark, PageDoc,
     code::{LANGUAGES, detect_language, language_label},
-    covers, inline_shortcut,
+    column_groups, covers, inline_shortcut,
     markdown::{parse_pasted, to_markdown},
     markdown_shortcut,
 };
@@ -49,13 +49,20 @@ use crate::{
 /// Largura padrão da coluna de texto.
 pub const DEFAULT_COLUMN_WIDTH: f32 = 760.;
 
-/// Linhas que um bloco de código mostra recolhido.
-const CODE_COLLAPSED_LINES: usize = 20;
+/// Linhas que um bloco de código mostra inteiro; acima disso começa recolhido
+/// nessa altura, com a opção de expandir.
+const CODE_COLLAPSED_LINES: usize = 50;
 /// Altura de uma linha de código.
 const CODE_LINE_HEIGHT: f32 = 21.;
 
 /// Faixa à esquerda dos blocos onde fica a alça de arrastar.
 const HANDLE_GUTTER: f32 = 28.;
+/// Espaço entre colunas. Cada bloco já termina `HANDLE_GUTTER` antes da
+/// borda da coluna (é onde a alça do bloco ao lado fica), então o vão visível
+/// é `COLUMN_GAP + HANDLE_GUTTER`.
+const COLUMN_GAP: f32 = 16.;
+/// Fração do bloco, à direita, que recebe um bloco arrastado para o lado.
+const BESIDE_ZONE: f32 = 0.25;
 
 /// O valor carregado ao arrastar um bloco pela alça.
 #[derive(Clone)]
@@ -182,6 +189,10 @@ pub struct PageEditor {
     numbers: Vec<Option<u32>>,
     /// Blocos dentro de toggles recolhidos, calculado uma vez por frame.
     hidden: Vec<bool>,
+    /// Grupos de colunas (blocos lado a lado), refeitos a cada sync.
+    groups: Vec<ColumnGroup>,
+    /// O grupo de colunas de cada bloco, por índice.
+    group_of: Vec<Option<usize>>,
     /// Escala do texto (1 = 15px no texto corrido).
     text_scale: f32,
     /// Fonte do texto corrido (o código continua monoespaçado).
@@ -221,6 +232,8 @@ impl PageEditor {
             column_width: px(DEFAULT_COLUMN_WIDTH),
             numbers: Vec::new(),
             hidden: Vec::new(),
+            groups: Vec::new(),
+            group_of: Vec::new(),
             text_scale: 1.,
             font_family: nebula_theme::UI_FONT.into(),
             rows: Vec::new(),
@@ -289,6 +302,39 @@ impl PageEditor {
         self.rows.iter().position(|row| row.block.id == id)
     }
 
+    /// Refaz os grupos de colunas a partir das linhas.
+    fn refresh_layout(&mut self) {
+        let blocks: Vec<Block> = self.rows.iter().map(|row| row.block.clone()).collect();
+        self.groups = column_groups(&blocks);
+        self.group_of = vec![None; self.rows.len()];
+        for (group, info) in self.groups.iter().enumerate() {
+            for index in info.range.clone() {
+                self.group_of[index] = Some(group);
+            }
+        }
+    }
+
+    /// O item da lista que desenha o bloco `index` (sem contar o cabeçalho):
+    /// os blocos de um grupo de colunas são desenhados juntos, no item do
+    /// primeiro bloco do grupo.
+    fn item_of(&self, index: usize) -> usize {
+        self.group_of
+            .get(index)
+            .copied()
+            .flatten()
+            .and_then(|group| self.groups.get(group))
+            .map_or(index, |group| group.range.start)
+    }
+
+    /// O bloco `index` mudou de altura: mede de novo o item que o desenha.
+    fn remeasure_row(&mut self, index: usize) {
+        let item = self.item_of(index);
+        self.list_state.remeasure_items(item + 1..item + 2);
+        if item != index {
+            self.list_state.remeasure_items(index + 1..index + 2);
+        }
+    }
+
     /// Refaz as linhas a partir do documento, reaproveitando os campos dos
     /// blocos que continuam.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -339,6 +385,7 @@ impl PageEditor {
                 self.sync_table(index, window, cx);
             }
         }
+        self.refresh_layout();
         self.update_list(&old_ids, &changed, cx);
         cx.notify();
     }
@@ -371,7 +418,7 @@ impl PageEditor {
         }
         for id in changed {
             if let Some(index) = self.row_index(*id) {
-                self.list_state.remeasure_items(index + 1..index + 2);
+                self.remeasure_row(index);
             }
         }
     }
@@ -449,9 +496,18 @@ impl PageEditor {
         if self.hidden.get(index).copied().unwrap_or(false) {
             return div().into_any_element();
         }
-        self.materialize(index, window, cx);
-        let number = self.numbers.get(index).copied().flatten();
-        let frame = self.render_frame(index, number, cx);
+        let frame = match self.group_of.get(index).copied().flatten() {
+            // Os outros blocos do grupo aparecem no item do primeiro.
+            Some(group) if self.groups[group].range.start != index => {
+                return div().into_any_element();
+            }
+            Some(group) => self.render_columns(group, window, cx),
+            None => {
+                self.materialize(index, window, cx);
+                let number = self.numbers.get(index).copied().flatten();
+                self.render_frame(index, number, cx)
+            }
+        };
         // Fora do conteúdo (nas margens da coluna) o mouse começa a seleção por
         // arrasto. O conteúdo recebe o clique antes e avisa que foi nele.
         div()
@@ -697,7 +753,7 @@ impl PageEditor {
         if self.doc.set_text(id, &value).is_ok() {
             self.rows[index].block.text = value;
             self.refresh_spans(id, cx);
-            self.list_state.remeasure_items(index + 1..index + 2);
+            self.remeasure_row(index);
             self.changed(cx);
         }
     }
@@ -895,6 +951,8 @@ impl PageEditor {
         };
         let copied = self.copied == Some(id);
         h_flex()
+            // Numa coluna estreita os botões descem para uma segunda linha.
+            .flex_wrap()
             .px_2()
             .py_1()
             .gap_1()
@@ -1118,6 +1176,7 @@ impl PageEditor {
         if block.text.is_empty() {
             // Bloco vazio: os blocos colados entram no lugar dele.
             let ids = self.doc.insert_parsed(index, &parsed)?;
+            self.doc.adopt_column(&ids, id)?;
             self.doc.delete(id)?;
             last = ids.last().copied();
         } else {
@@ -1131,6 +1190,7 @@ impl PageEditor {
             }
             if !parsed.is_empty() {
                 let ids = self.doc.insert_parsed(index + 1, &parsed)?;
+                self.doc.adopt_column(&ids, id)?;
                 last = ids.last().copied().or(last);
             }
         }
@@ -1527,7 +1587,8 @@ impl PageEditor {
             let created = self
                 .doc
                 .set_text(id, &text)
-                .and_then(|()| self.doc.insert_table(at, &cells));
+                .and_then(|()| self.doc.insert_table(at, &cells))
+                .and_then(|table| self.doc.adopt_column(&[table], id).map(|()| table));
             if empty {
                 self.doc.delete(id).ok();
             }
@@ -1595,7 +1656,8 @@ impl PageEditor {
             return;
         }
         self.materialize(index, window, cx);
-        self.list_state.scroll_to_reveal_item(index + 1);
+        self.list_state
+            .scroll_to_reveal_item(self.item_of(index) + 1);
         let row = &self.rows[index];
         let len = row.block.text.len();
         let offset = offset.unwrap_or(len).min(len);
@@ -1623,18 +1685,18 @@ impl PageEditor {
     /// Blocos escondidos por toggles recolhidos.
     fn hidden_rows(&self) -> Vec<bool> {
         let mut hidden = Vec::with_capacity(self.rows.len());
-        let mut below: Option<u8> = None;
+        let mut below = None;
         for row in &self.rows {
             let block = &row.block;
-            if let Some(level) = below {
-                if block.indent > level {
+            if let Some((level, column)) = below {
+                if block.indent > level && block.column == column {
                     hidden.push(true);
                     continue;
                 }
                 below = None;
             }
             if block.kind == BlockKind::Toggle && block.collapsed {
-                below = Some(block.indent);
+                below = Some((block.indent, block.column));
             }
             hidden.push(false);
         }
@@ -1654,6 +1716,7 @@ impl PageEditor {
         if let Some(range) = self.doc.subtree(id) {
             self.list_state
                 .remeasure_items(range.start + 1..range.end + 1);
+            self.remeasure_row(range.start);
         }
         if collapsed
             && let Some(focused) = self.focused
@@ -1748,8 +1811,11 @@ impl PageEditor {
             let at = range.start.min(text.len());
             let end = self.doc.subtree(id).map_or(0, |range| range.end);
             let created = self.doc.set_text(id, &text[..at]).and_then(|()| {
-                self.doc
-                    .insert_block(end, BlockKind::Paragraph, block.indent, &text[at..])
+                let new =
+                    self.doc
+                        .insert_block(end, BlockKind::Paragraph, block.indent, &text[at..])?;
+                self.doc.adopt_column(&[new], id)?;
+                Ok(new)
             });
             self.doc.checkpoint();
             if let Ok(new) = created {
@@ -2015,8 +2081,78 @@ impl PageEditor {
         }
     }
 
+    /// Solta o bloco arrastado numa coluna nova à direita de `anchor`.
+    fn drop_beside(
+        &mut self,
+        dragged: BlockId,
+        anchor: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.doc.checkpoint();
+        let moved = self.doc.move_beside(dragged, anchor).unwrap_or(false);
+        self.doc.checkpoint();
+        if moved {
+            self.sync(window, cx);
+            self.changed(cx);
+        } else if self.row_index(anchor).is_some_and(|index| {
+            self.group_of[index]
+                .is_some_and(|group| self.groups[group].columns.len() >= nebula_model::MAX_COLUMNS)
+        }) {
+            cx.emit(EditorEvent::Error(
+                format!("Um grupo aceita até {} colunas.", nebula_model::MAX_COLUMNS).into(),
+            ));
+        }
+    }
+
+    /// Um grupo de colunas: os blocos de cada coluna, um embaixo do outro, e
+    /// as colunas lado a lado, com a mesma largura.
+    fn render_columns(
+        &mut self,
+        group: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let info = self.groups[group].clone();
+        for index in info.range.clone() {
+            self.materialize(index, window, cx);
+        }
+        let columns: Vec<AnyElement> = info
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(column, indexes)| {
+                v_flex()
+                    .id(("column", info.range.start * 8 + column))
+                    .test_support()
+                    .flex_1()
+                    .min_w_0()
+                    .children(
+                        indexes
+                            .iter()
+                            .filter(|&&index| !self.hidden.get(index).copied().unwrap_or(false))
+                            .map(|&index| {
+                                let number = self.numbers.get(index).copied().flatten();
+                                self.render_frame(index, number, cx)
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        h_flex()
+            .id(("columns", info.range.start))
+            .test_support()
+            .w_full()
+            .items_start()
+            .gap(px(COLUMN_GAP))
+            .children(columns)
+            .into_any_element()
+    }
+
     /// A linha do bloco com a alça de arrastar à esquerda e as faixas que
-    /// recebem um bloco arrastado (metade de cima: antes; de baixo: depois).
+    /// recebem um bloco arrastado (metade de cima: antes; de baixo: depois;
+    /// a faixa da direita: numa coluna ao lado).
     fn render_frame(
         &self,
         index: usize,
@@ -2082,7 +2218,7 @@ impl PageEditor {
                 .test_support()
                 .absolute()
                 .left(px(HANDLE_GUTTER))
-                .right_0()
+                .right(gpui_kit::relative(BESIDE_ZONE))
                 .h(gpui_kit::relative(0.5))
                 .on_drop(
                     cx.listener(move |this, dragged: &DraggedBlock, window, cx| {
@@ -2142,6 +2278,32 @@ impl PageEditor {
             })
             .child(handle)
             .child(row)
+            .child(
+                div()
+                    .id(("drop-beside", index))
+                    .test_support()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(gpui_kit::relative(BESIDE_ZONE))
+                    .on_drop(
+                        cx.listener(move |this, dragged: &DraggedBlock, window, cx| {
+                            this.drop_beside(dragged.id, id, window, cx)
+                        }),
+                    )
+                    .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                        cx.stop_propagation();
+                        this.drop_paths(paths, Placement::After(id), window, cx)
+                    }))
+                    .drag_over::<DraggedBlock>(move |style, dragged, _, _| {
+                        if dragged.id == id {
+                            style
+                        } else {
+                            style.border_r_2().border_color(line)
+                        }
+                    }),
+            )
             .child(
                 zone("drop-before", false)
                     .top_0()
@@ -2861,10 +3023,16 @@ impl Render for PageEditor {
         // Numeração das listas: conta por nível; outro tipo de bloco no mesmo
         // nível (ou acima) recomeça a contagem.
         let mut counters: Vec<u32> = Vec::new();
+        let mut column = None;
         let numbers: Vec<Option<u32>> = self
             .rows
             .iter()
             .map(|row| {
+                if row.block.column != column {
+                    // Cada coluna numera as listas dela.
+                    column = row.block.column;
+                    counters.clear();
+                }
                 let level = row.block.indent as usize;
                 if row.block.kind == BlockKind::Numbered {
                     counters.truncate(level + 1);
@@ -2880,6 +3048,9 @@ impl Render for PageEditor {
 
         self.numbers = numbers;
         self.hidden = self.hidden_rows();
+        if self.group_of.len() != self.rows.len() {
+            self.refresh_layout();
+        }
         let render_item =
             cx.processor(|this, ix: usize, window, cx| this.render_item(ix, window, cx));
 
@@ -3597,6 +3768,82 @@ pub(crate) mod tests {
         assert_eq!(blocks(cx, &editor)[0].2, "A");
     }
 
+    #[gpui_kit::test]
+    async fn dragging_to_the_side_makes_columns(cx: &mut TestAppContext) {
+        let doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "A"),
+            (BlockKind::Paragraph, 0, "B"),
+            (BlockKind::Paragraph, 0, "C"),
+        ]);
+        let (window, editor) = open(cx, doc);
+        let drag = |cx: &mut TestAppContext, from: usize, to: (&'static str, usize)| {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.hover(("frame", from), cx);
+                window.drag_to(("drag", from), to, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        };
+        // C para o lado de A: duas colunas, B continua embaixo.
+        drag(cx, 2, ("drop-beside", 0));
+        let texts: Vec<String> = blocks(cx, &editor).into_iter().map(|b| b.2).collect();
+        assert_eq!(texts, ["A", "C", "B"]);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let left = window.find(("frame", 0usize)).bounds();
+            let right = window.find(("frame", 1usize)).bounds();
+            assert!(
+                right.left() > left.right(),
+                "lado a lado: {left:?} {right:?}"
+            );
+            assert_eq!(left.top(), right.top());
+            let below = window.find(("frame", 2usize)).bounds();
+            assert!(below.top() >= left.bottom(), "B fica embaixo do grupo");
+            assert!(window.try_find(("columns", 0usize)).is_some());
+        })
+        .unwrap();
+        // B para baixo de C: entra na coluna da direita.
+        drag(cx, 2, ("drop-after", 1));
+        editor.read_with(cx, |editor, _| {
+            assert_eq!(editor.groups.len(), 1);
+            assert_eq!(editor.groups[0].columns, vec![vec![0], vec![1, 2]]);
+        });
+        // ⌘Z desfaz; desfazendo de novo, a página volta a ser uma coluna só.
+        type_keys(cx, window, &["[secondary-z]", "[secondary-z]"]);
+        editor.read_with(cx, |editor, _| assert!(editor.groups.is_empty()));
+        let texts: Vec<String> = blocks(cx, &editor).into_iter().map(|b| b.2).collect();
+        assert_eq!(texts, ["A", "B", "C"]);
+    }
+
+    #[gpui_kit::test]
+    async fn enter_in_a_column_stays_in_the_column(cx: &mut TestAppContext) {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "A"),
+            (BlockKind::Paragraph, 0, "B"),
+        ]);
+        let ids: Vec<BlockId> = doc.blocks().iter().map(|block| block.id).collect();
+        doc.move_beside(ids[1], ids[0]).unwrap();
+        let (window, editor) = open(cx, doc);
+        cx.update_window(window.into(), |_, window, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.focus_block(ids[0], None, window, cx)
+            });
+            window.render_frame(cx);
+        })
+        .unwrap();
+        type_keys(cx, window, &["[enter]", "novo"]);
+        editor.read_with(cx, |editor, _| {
+            let texts: Vec<&str> = editor
+                .rows
+                .iter()
+                .map(|row| row.block.text.as_str())
+                .collect();
+            assert_eq!(texts, ["A", "novo", "B"]);
+            assert_eq!(editor.groups[0].columns, vec![vec![0, 1], vec![2]]);
+        });
+    }
+
     fn set_clipboard(cx: &mut TestAppContext, text: &str) {
         let text = text.to_string();
         cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
@@ -4005,8 +4252,30 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    async fn code_blocks_up_to_the_limit_show_every_line(cx: &mut TestAppContext) {
+        let code: Vec<String> = (1..=CODE_COLLAPSED_LINES)
+            .map(|n| format!("linha {n}"))
+            .collect();
+        let code = code.join("\n");
+        let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, code.as_str())]);
+        let (window, _) = open(cx, doc);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let height = window.find(("block", 0usize)).bounds().size.height;
+            let lines = CODE_COLLAPSED_LINES as f32;
+            assert!(height > px(lines * CODE_LINE_HEIGHT), "{height:?}");
+            assert!(
+                window.try_find(("code-expand", 0usize)).is_none(),
+                "sem botão de expandir"
+            );
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     async fn long_code_blocks_start_collapsed(cx: &mut TestAppContext) {
-        let code: Vec<String> = (1..=40).map(|n| format!("linha {n}")).collect();
+        let total = CODE_COLLAPSED_LINES + 30;
+        let code: Vec<String> = (1..=total).map(|n| format!("linha {n}")).collect();
         let code = code.join("\n");
         let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, code.as_str())]);
         let (window, editor) = open(cx, doc);
@@ -4017,11 +4286,23 @@ pub(crate) mod tests {
             })
             .unwrap()
         };
+        let limit = CODE_COLLAPSED_LINES as f32;
         let collapsed = height(cx);
-        assert!(collapsed < px(30. * CODE_LINE_HEIGHT), "{collapsed:?}");
-        click(cx, window, ("code-expand", 0));
+        assert!(
+            collapsed < px((limit + 5.) * CODE_LINE_HEIGHT),
+            "{collapsed:?}"
+        );
+        // O botão fica abaixo da janela de teste: confere que existe e expande.
+        cx.update_window(window.into(), |_, window, _| {
+            assert!(window.try_find(("code-expand", 0usize)).is_some());
+        })
+        .unwrap();
+        editor.update(cx, |editor, cx| {
+            let id = editor.rows[0].block.id;
+            editor.toggle_code_expanded(id, cx);
+        });
         let open = height(cx);
-        assert!(open > px(40. * CODE_LINE_HEIGHT), "{open:?}");
+        assert!(open > px(total as f32 * CODE_LINE_HEIGHT), "{open:?}");
         assert!(editor.read_with(cx, |editor, _| !editor.expanded_code.is_empty()));
     }
 }

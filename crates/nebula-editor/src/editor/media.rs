@@ -113,6 +113,7 @@ impl PageEditor {
         }
         .unwrap_or(self.doc.len());
         let mut last = None;
+        let mut created = Vec::new();
         for asset in &assets {
             let kind = if asset.is_image() {
                 BlockKind::Image
@@ -121,8 +122,13 @@ impl PageEditor {
             };
             if let Ok(id) = self.doc.insert_asset(index, kind, &info(asset)) {
                 last = Some(id);
+                created.push(id);
                 index += 1;
             }
+        }
+        // Soltos junto de um bloco de coluna, entram na coluna dele.
+        if let Placement::Replace(id) | Placement::Before(id) | Placement::After(id) = placement {
+            self.doc.adopt_column(&created, id).ok();
         }
         if let Placement::Replace(id) = placement {
             self.doc.delete(id).ok();

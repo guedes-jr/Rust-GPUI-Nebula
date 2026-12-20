@@ -11,8 +11,14 @@
 //! `lang` (texto) e `text` (`LoroText`, que depois recebe as marcas inline).
 //!
 //! As posições de texto são offsets UTF-8 (bytes), como no campo de texto.
+//!
+//! Colunas (blocos lado a lado) também ficam na lista plana: cada bloco de um
+//! grupo de colunas guarda `col_group` (o id do grupo) e `col` (a coluna, da
+//! esquerda para a direita). Os blocos de um grupo ficam juntos na lista,
+//! primeiro os da coluna 0, depois os da 1… Um grupo com uma coluna só deixa
+//! de ser grupo.
 
-use std::fmt;
+use std::{collections::HashSet, fmt};
 
 use loro::{
     Container, ExportMode, LoroDoc, LoroList, LoroMap, LoroMovableList, LoroText, LoroValue,
@@ -27,6 +33,8 @@ use crate::{
 
 /// Indentação máxima de um bloco.
 pub const MAX_INDENT: u8 = 8;
+/// Colunas que um grupo aceita, no máximo.
+pub const MAX_COLUMNS: usize = 5;
 /// Tempo em que edições seguidas viram um passo só de desfazer, em ms.
 const UNDO_MERGE_INTERVAL_MS: i64 = 600;
 
@@ -193,6 +201,67 @@ pub struct Block {
     pub align: Align,
     /// Tabela: o texto de cada célula, linha a linha (a primeira é o cabeçalho).
     pub cells: Vec<Vec<String>>,
+    /// A coluna onde o bloco está, se estiver num grupo de colunas.
+    pub column: Option<ColumnSlot>,
+}
+
+/// Lugar de um bloco num grupo de colunas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ColumnSlot {
+    /// O grupo (as colunas lado a lado), comum a todos os blocos dele.
+    pub group: Uuid,
+    /// A coluna, da esquerda (0) para a direita.
+    pub index: u8,
+}
+
+/// Um grupo de colunas na lista de blocos: a faixa de índices que ele ocupa e
+/// os índices de cada coluna, da esquerda para a direita.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ColumnGroup {
+    pub range: std::ops::Range<usize>,
+    pub columns: Vec<Vec<usize>>,
+}
+
+/// Os grupos de colunas de `blocks`: blocos seguidos do mesmo grupo, com pelo
+/// menos duas colunas (um grupo com uma coluna só é desenhado como blocos
+/// comuns).
+pub fn column_groups(blocks: &[Block]) -> Vec<ColumnGroup> {
+    let mut groups = Vec::new();
+    let mut start = 0;
+    while start < blocks.len() {
+        let Some(slot) = blocks[start].column else {
+            start += 1;
+            continue;
+        };
+        let end = blocks[start..]
+            .iter()
+            .position(|block| block.column.map(|other| other.group) != Some(slot.group))
+            .map_or(blocks.len(), |offset| start + offset);
+        let mut indexes: Vec<u8> = blocks[start..end]
+            .iter()
+            .filter_map(|block| block.column.map(|slot| slot.index))
+            .collect();
+        indexes.sort_unstable();
+        indexes.dedup();
+        if indexes.len() > 1 {
+            let columns = indexes
+                .iter()
+                .map(|column| {
+                    (start..end)
+                        .filter(|&index| {
+                            blocks[index].column.map(|slot| slot.index) == Some(*column)
+                        })
+                        .collect()
+                })
+                .collect();
+            groups.push(ColumnGroup {
+                range: start..end,
+                columns,
+            });
+        }
+        start = end;
+    }
+    groups
 }
 
 /// Alinhamento de uma imagem.
@@ -588,6 +657,23 @@ impl PageDoc {
                 }
                 _ => Vec::new(),
             },
+            column: Self::read_slot(map),
+        })
+    }
+
+    /// Só a coluna do bloco, sem ler o resto.
+    fn read_slot(map: &LoroMap) -> Option<ColumnSlot> {
+        let group = match map.get("col_group")? {
+            ValueOrContainer::Value(LoroValue::String(group)) => Uuid::parse_str(&group).ok()?,
+            _ => return None,
+        };
+        let index = match map.get("col") {
+            Some(ValueOrContainer::Value(LoroValue::I64(index))) => index.clamp(0, u8::MAX as i64),
+            _ => 0,
+        };
+        Some(ColumnSlot {
+            group,
+            index: index as u8,
         })
     }
 
@@ -809,6 +895,12 @@ impl PageDoc {
         text: &str,
     ) -> DocResult<BlockId> {
         let id = BlockId::new();
+        // Entre dois blocos da mesma coluna, o bloco novo fica nela.
+        let slot_at = |at: usize| self.map_at(at).and_then(|map| Self::read_slot(&map));
+        let inside = match index.checked_sub(1) {
+            Some(previous) => slot_at(previous).filter(|slot| slot_at(index) == Some(*slot)),
+            None => None,
+        };
         let map = self.list().insert_container(index, LoroMap::new())?;
         map.insert("id", id.to_string())?;
         map.insert("kind", kind.as_str())?;
@@ -817,7 +909,46 @@ impl PageDoc {
         if !text.is_empty() {
             content.insert_utf8(0, text)?;
         }
+        if inside.is_some() {
+            Self::write_slot(&map, inside)?;
+        }
         Ok(id)
+    }
+
+    fn write_slot(map: &LoroMap, slot: Option<ColumnSlot>) -> DocResult<()> {
+        match slot {
+            Some(slot) => {
+                map.insert("col_group", slot.group.to_string())?;
+                map.insert("col", slot.index as i64)?;
+            }
+            None => {
+                if map.get("col_group").is_some() {
+                    map.delete("col_group")?;
+                }
+                if map.get("col").is_some() {
+                    map.delete("col")?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Põe `ids` na mesma coluna de `from` (ou fora de colunas, se `from` não
+    /// estiver em uma). Para blocos criados antes ou no lugar de `from`.
+    pub fn adopt_column(&mut self, ids: &[BlockId], from: BlockId) -> DocResult<()> {
+        let slot = self
+            .block(from)
+            .ok_or(DocError::BlockNotFound(from))?
+            .column;
+        for id in ids {
+            let (_, map) = self.map_of(*id)?;
+            if Self::read(&map).is_some_and(|block| block.column != slot) {
+                Self::write_slot(&map, slot)?;
+            }
+        }
+        self.normalize_columns()?;
+        self.commit();
+        Ok(())
     }
 
     fn commit(&mut self) {
@@ -856,8 +987,13 @@ impl PageDoc {
         text: &str,
     ) -> DocResult<BlockId> {
         let (index, _) = self.map_of(after)?;
-        let indent = self.block(after).map_or(0, |block| block.indent);
-        self.insert_block(index + 1, kind, indent, text)
+        let source = self.block(after);
+        let indent = source.as_ref().map_or(0, |block| block.indent);
+        let index = index.min(self.len());
+        let id = self.insert_raw(index + 1, kind, indent, text)?;
+        Self::write_slot(&self.map_of(id)?.1, source.and_then(|block| block.column))?;
+        self.commit();
+        Ok(id)
     }
 
     /// Troca o texto do bloco por `new`, aplicando só o trecho que mudou (bom
@@ -958,17 +1094,17 @@ impl PageDoc {
     /// Blocos escondidos por um toggle recolhido acima deles, por índice.
     pub fn hidden_blocks(blocks: &[Block]) -> Vec<bool> {
         let mut hidden = Vec::with_capacity(blocks.len());
-        let mut below: Option<u8> = None;
+        let mut below: Option<(u8, Option<ColumnSlot>)> = None;
         for block in blocks {
-            if let Some(level) = below {
-                if block.indent > level {
+            if let Some((level, column)) = below {
+                if block.indent > level && block.column == column {
                     hidden.push(true);
                     continue;
                 }
                 below = None;
             }
             if block.kind == BlockKind::Toggle && block.collapsed {
-                below = Some(block.indent);
+                below = Some((block.indent, block.column));
             }
             hidden.push(false);
         }
@@ -997,8 +1133,10 @@ impl PageDoc {
         let limit = if index == 0 {
             0
         } else {
+            let column = self.block(id).and_then(|block| block.column);
             self.map_at(index - 1)
                 .and_then(|map| Self::read(&map))
+                .filter(|previous| previous.column == column)
                 .map_or(0, |previous| (previous.indent + 1).min(MAX_INDENT))
         };
         let wanted = (current as i16 + delta as i16).clamp(0, limit.max(current) as i16) as u8;
@@ -1022,6 +1160,7 @@ impl PageDoc {
 
         if at == 0 && !block.text.is_empty() {
             let id = self.insert_raw(index, block.kind, block.indent, "")?;
+            Self::write_slot(&self.map_of(id)?.1, block.column)?;
             if block.kind == BlockKind::Todo {
                 // O bloco vazio de cima não herda o "feito".
                 self.map_of(id)?.1.insert("checked", false)?;
@@ -1039,6 +1178,7 @@ impl PageDoc {
         let kind = block.kind.next_kind();
         let new = self.insert_raw(index + 1, kind, block.indent, &tail)?;
         let (_, new_map) = self.map_of(new)?;
+        Self::write_slot(&new_map, block.column)?;
         Self::apply_spans(&Self::text_of(&new_map)?, &tail_spans, 0)?;
         if block.kind == BlockKind::Code {
             // Enter dentro de código é quebra de linha; quem chama decide.
@@ -1057,6 +1197,18 @@ impl PageDoc {
         }
         let previous_map = self.map_at(index - 1).ok_or(DocError::BlockNotFound(id))?;
         let previous = Self::read(&previous_map).ok_or(DocError::BlockNotFound(id))?;
+        let current = Self::read(&map).ok_or(DocError::BlockNotFound(id))?;
+        if previous.column != current.column {
+            // O bloco de cima é de outra coluna: não junta. Vazio, o bloco some
+            // (e com ele a coluna, se era o único).
+            if !current.text.is_empty() || !current.kind.has_text() {
+                return Ok(None);
+            }
+            self.list().delete(index, 1)?;
+            self.normalize_columns()?;
+            self.commit();
+            return Ok(Some((previous.id, previous.text.len())));
+        }
         if previous.kind.has_asset() {
             // Imagens e anexos não recebem o texto (nem somem com Backspace).
             return Ok(None);
@@ -1064,6 +1216,7 @@ impl PageDoc {
         if !previous.kind.has_text() {
             // Uma divisória não recebe texto: some, e o cursor fica onde está.
             self.list().delete(index - 1, 1)?;
+            self.normalize_columns()?;
             self.commit();
             return Ok(Some((id, 0)));
         }
@@ -1082,6 +1235,7 @@ impl PageDoc {
             Self::apply_spans(&target, &spans, offset)?;
         }
         self.list().delete(index, 1)?;
+        self.normalize_columns()?;
         self.commit();
         Ok(Some((previous.id, offset)))
     }
@@ -1094,6 +1248,7 @@ impl PageDoc {
         if self.list().is_empty() {
             self.insert_raw(0, BlockKind::Paragraph, 0, "")?;
         }
+        self.normalize_columns()?;
         self.commit();
         Ok(())
     }
@@ -1104,6 +1259,7 @@ impl PageDoc {
         let to = to.min(self.len() - 1);
         if from != to {
             self.list().mov(from, to)?;
+            self.normalize_columns()?;
             self.commit();
         }
         Ok(())
@@ -1115,9 +1271,10 @@ impl PageDoc {
         let blocks = self.blocks();
         let start = blocks.iter().position(|block| block.id == id)?;
         let indent = blocks[start].indent;
+        let column = blocks[start].column;
         let end = blocks[start + 1..]
             .iter()
-            .position(|block| block.indent <= indent)
+            .position(|block| block.indent <= indent || block.column != column)
             .map_or(blocks.len(), |offset| start + 1 + offset);
         Some(start..end)
     }
@@ -1142,9 +1299,17 @@ impl PageDoc {
         }
         let anchor_block = &blocks[anchor_index];
         let new_indent = match blocks.get(anchor_index + 1) {
-            Some(next) if after && next.indent > anchor_block.indent => next.indent,
+            Some(next)
+                if after
+                    && next.indent > anchor_block.indent
+                    && next.column == anchor_block.column =>
+            {
+                next.indent
+            }
             _ => anchor_block.indent,
         };
+        // Soltar ao lado de um bloco de uma coluna põe o grupo nela.
+        let slot = anchor_block.column;
 
         // Ordem desejada: tira o grupo e põe junto da âncora.
         let group: Vec<BlockId> = blocks[moving.clone()]
@@ -1165,13 +1330,157 @@ impl PageDoc {
 
         let current: Vec<BlockId> = blocks.iter().map(|block| block.id).collect();
         let delta = new_indent as i16 - blocks[moving.start].indent as i16;
-        if order == current && delta == 0 {
+        let same_slot = blocks[moving.clone()]
+            .iter()
+            .all(|block| block.column == slot);
+        if order == current && delta == 0 && same_slot {
             return Ok(false);
         }
 
-        // Leva cada bloco à posição final, da primeira para a última.
+        self.reorder(&current, &order)?;
+        for block in &blocks[moving] {
+            let (_, map) = self.map_of(block.id)?;
+            if delta != 0 {
+                let indent = (block.indent as i16 + delta).clamp(0, MAX_INDENT as i16);
+                map.insert("indent", indent as i64)?;
+            }
+            if block.column != slot {
+                Self::write_slot(&map, slot)?;
+            }
+        }
+        self.normalize_columns()?;
+        self.commit();
+        Ok(true)
+    }
+
+    /// Move o bloco, com os filhos, para uma coluna nova logo à direita de
+    /// `anchor` (arrastar para o lado). Se `anchor` não está em colunas, ele e
+    /// os filhos viram a primeira coluna de um grupo novo. Devolve se algo
+    /// mudou; um grupo já com [`MAX_COLUMNS`] colunas não recebe outra.
+    pub fn move_beside(&mut self, id: BlockId, anchor: BlockId) -> DocResult<bool> {
+        let blocks = self.blocks();
+        let moving = self.subtree(id).ok_or(DocError::BlockNotFound(id))?;
+        let anchor_index = self
+            .index_of(anchor)
+            .ok_or(DocError::BlockNotFound(anchor))?;
+        if moving.contains(&anchor_index) {
+            return Ok(false);
+        }
+        let anchor_block = blocks[anchor_index].clone();
+        let groups = column_groups(&blocks);
+        let current_group = groups
+            .iter()
+            .find(|group| group.range.contains(&anchor_index));
+
+        // Os blocos que formam a coluna da âncora (a coluna inteira, ou o
+        // bloco com os filhos se ainda não há colunas) e o slot da coluna nova.
+        let (left, slot) = match (anchor_block.column, current_group) {
+            (Some(anchor_slot), Some(group)) => {
+                let moving_alone = group.columns.iter().any(|column| {
+                    !column.is_empty() && column.iter().all(|index| moving.contains(index))
+                });
+                if group.columns.len() >= MAX_COLUMNS && !moving_alone {
+                    return Ok(false);
+                }
+                let column = group
+                    .columns
+                    .iter()
+                    .find(|column| column.contains(&anchor_index))
+                    .expect("a âncora está numa coluna do grupo");
+                (
+                    column.clone(),
+                    ColumnSlot {
+                        group: anchor_slot.group,
+                        index: anchor_slot.index.saturating_add(1),
+                    },
+                )
+            }
+            _ => {
+                let range = self
+                    .subtree(anchor)
+                    .ok_or(DocError::BlockNotFound(anchor))?;
+                (
+                    range.collect(),
+                    ColumnSlot {
+                        group: Uuid::now_v7(),
+                        index: 1,
+                    },
+                )
+            }
+        };
+        if anchor_block.column.is_none() {
+            let base = anchor_block.indent;
+            for index in &left {
+                let block = &blocks[*index];
+                let (_, map) = self.map_of(block.id)?;
+                Self::write_slot(
+                    &map,
+                    Some(ColumnSlot {
+                        group: slot.group,
+                        index: 0,
+                    }),
+                )?;
+                if base > 0 {
+                    map.insert("indent", (block.indent - base) as i64)?;
+                }
+            }
+        } else {
+            // Abre espaço: as colunas à direita da âncora andam uma casa.
+            for (index, block) in blocks.iter().enumerate() {
+                if let Some(other) = block.column
+                    && other.group == slot.group
+                    && other.index >= slot.index
+                    && !moving.contains(&index)
+                {
+                    let (_, map) = self.map_of(block.id)?;
+                    Self::write_slot(
+                        &map,
+                        Some(ColumnSlot {
+                            group: other.group,
+                            index: other.index + 1,
+                        }),
+                    )?;
+                }
+            }
+        }
+
+        // O bloco vai logo depois do último bloco da coluna da âncora.
+        let last = blocks[*left.last().expect("coluna com blocos")].id;
+        let group_ids: Vec<BlockId> = blocks[moving.clone()]
+            .iter()
+            .map(|block| block.id)
+            .collect();
+        let current: Vec<BlockId> = blocks.iter().map(|block| block.id).collect();
+        let mut order: Vec<BlockId> = current
+            .iter()
+            .copied()
+            .filter(|block| !group_ids.contains(block))
+            .collect();
+        let at = order
+            .iter()
+            .position(|block| *block == last)
+            .expect("o último da coluna fica")
+            + 1;
+        order.splice(at..at, group_ids.iter().copied());
+        self.reorder(&current, &order)?;
+        let base = blocks[moving.start].indent;
+        for block in &blocks[moving] {
+            let (_, map) = self.map_of(block.id)?;
+            Self::write_slot(&map, Some(slot))?;
+            if base > 0 {
+                map.insert("indent", (block.indent - base) as i64)?;
+            }
+        }
+        self.normalize_columns()?;
+        self.commit();
+        Ok(true)
+    }
+
+    /// Leva os blocos da ordem `current` para a ordem `order`, movendo cada
+    /// um para a posição final, do primeiro ao último.
+    fn reorder(&self, current: &[BlockId], order: &[BlockId]) -> DocResult<()> {
         let list = self.list();
-        let mut live = current;
+        let mut live = current.to_vec();
         for (target, id) in order.iter().enumerate() {
             let from = live
                 .iter()
@@ -1183,15 +1492,71 @@ impl PageDoc {
                 live.insert(target, moved);
             }
         }
-        if delta != 0 {
-            for block in &blocks[moving] {
-                let (_, map) = self.map_of(block.id)?;
-                let indent = (block.indent as i16 + delta).clamp(0, MAX_INDENT as i16);
-                map.insert("indent", indent as i64)?;
-            }
+        Ok(())
+    }
+
+    /// Arruma as colunas depois de mover ou apagar blocos: cada grupo fica
+    /// junto e em ordem de coluna, as colunas são numeradas 0, 1, 2… sem
+    /// buracos, e um grupo que ficou com uma coluna só deixa de ser grupo.
+    /// Não faz commit.
+    fn normalize_columns(&mut self) -> DocResult<()> {
+        let blocks = self.blocks();
+        if blocks.iter().all(|block| block.column.is_none()) {
+            return Ok(());
         }
-        self.commit();
-        Ok(true)
+        let current: Vec<BlockId> = blocks.iter().map(|block| block.id).collect();
+        let mut order = Vec::with_capacity(blocks.len());
+        let mut slots: Vec<(BlockId, Option<ColumnSlot>)> = Vec::new();
+        let mut seen = HashSet::new();
+        let mut start = 0;
+        while start < blocks.len() {
+            let Some(slot) = blocks[start].column else {
+                order.push(blocks[start].id);
+                start += 1;
+                continue;
+            };
+            let end = blocks[start..]
+                .iter()
+                .position(|block| block.column.map(|other| other.group) != Some(slot.group))
+                .map_or(blocks.len(), |offset| start + offset);
+            // O mesmo grupo em dois trechos (edições de outro dispositivo): o
+            // segundo vira um grupo à parte.
+            let group = if seen.insert(slot.group) {
+                slot.group
+            } else {
+                Uuid::now_v7()
+            };
+            let run = &blocks[start..end];
+            let mut indexes: Vec<u8> = run
+                .iter()
+                .filter_map(|block| block.column.map(|slot| slot.index))
+                .collect();
+            indexes.sort_unstable();
+            indexes.dedup();
+            let mut sorted: Vec<&Block> = run.iter().collect();
+            sorted.sort_by_key(|block| block.column.map_or(0, |slot| slot.index));
+            for block in sorted {
+                order.push(block.id);
+                let wanted = (indexes.len() > 1).then(|| ColumnSlot {
+                    group,
+                    index: indexes
+                        .iter()
+                        .position(|index| Some(*index) == block.column.map(|slot| slot.index))
+                        .unwrap_or(0) as u8,
+                });
+                if wanted != block.column {
+                    slots.push((block.id, wanted));
+                }
+            }
+            start = end;
+        }
+        if order != current {
+            self.reorder(&current, &order)?;
+        }
+        for (id, slot) in slots {
+            Self::write_slot(&self.map_of(id)?.1, slot)?;
+        }
+        Ok(())
     }
 
     // Formatação
@@ -1684,6 +2049,152 @@ mod tests {
             .find(|block| block.text == text)
             .unwrap()
             .id
+    }
+
+    fn layout(doc: &PageDoc) -> Vec<Vec<Vec<String>>> {
+        let blocks = doc.blocks();
+        column_groups(&blocks)
+            .into_iter()
+            .map(|group| {
+                group
+                    .columns
+                    .into_iter()
+                    .map(|column| column.into_iter().map(|i| blocks[i].text.clone()).collect())
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn texts(doc: &PageDoc) -> Vec<String> {
+        doc.blocks().into_iter().map(|block| block.text).collect()
+    }
+
+    #[test]
+    fn dropping_beside_a_block_makes_two_columns() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "A"),
+            (BlockKind::Paragraph, 0, "B"),
+            (BlockKind::Paragraph, 0, "C"),
+        ]);
+        let (a, c) = (id_of(&doc, "A"), id_of(&doc, "C"));
+        assert!(doc.move_beside(c, a).unwrap());
+        assert_eq!(texts(&doc), ["A", "C", "B"]);
+        assert_eq!(layout(&doc), vec![vec![vec!["A"], vec!["C"]]]);
+        assert!(doc.block(id_of(&doc, "B")).unwrap().column.is_none());
+
+        // Uma terceira coluna entre as duas.
+        let b = id_of(&doc, "B");
+        assert!(doc.move_beside(b, a).unwrap());
+        assert_eq!(layout(&doc), vec![vec![vec!["A"], vec!["B"], vec!["C"]]]);
+        assert_eq!(texts(&doc), ["A", "B", "C"]);
+
+        // Sobrevive ao snapshot.
+        let reopened = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+        assert_eq!(layout(&reopened), layout(&doc));
+    }
+
+    #[test]
+    fn blocks_join_and_leave_columns() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "A"),
+            (BlockKind::Paragraph, 0, "B"),
+            (BlockKind::Paragraph, 0, "C"),
+            (BlockKind::Paragraph, 0, "D"),
+        ]);
+        let (a, b, c, d) = (
+            id_of(&doc, "A"),
+            id_of(&doc, "B"),
+            id_of(&doc, "C"),
+            id_of(&doc, "D"),
+        );
+        doc.move_beside(b, a).unwrap();
+        // Soltar embaixo de um bloco de coluna entra na coluna.
+        assert!(doc.move_with_children(c, a, true).unwrap());
+        assert_eq!(layout(&doc), vec![vec![vec!["A", "C"], vec!["B"]]]);
+        // Enter no fim de um bloco da coluna continua nela.
+        let new = doc.insert_after(c, BlockKind::Paragraph, "E").unwrap();
+        assert_eq!(doc.block(new).unwrap().column, doc.block(c).unwrap().column);
+        assert_eq!(layout(&doc), vec![vec![vec!["A", "C", "E"], vec!["B"]]]);
+        // Tirar o único bloco de uma coluna desfaz o grupo.
+        assert!(doc.move_with_children(b, d, true).unwrap());
+        assert!(layout(&doc).is_empty());
+        assert!(doc.blocks().iter().all(|block| block.column.is_none()));
+        assert_eq!(texts(&doc), ["A", "C", "E", "D", "B"]);
+    }
+
+    #[test]
+    fn deleting_a_column_renumbers_the_rest() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "A"),
+            (BlockKind::Paragraph, 0, "B"),
+            (BlockKind::Paragraph, 0, "C"),
+        ]);
+        let (a, b, c) = (id_of(&doc, "A"), id_of(&doc, "B"), id_of(&doc, "C"));
+        doc.move_beside(b, a).unwrap();
+        doc.move_beside(c, b).unwrap();
+        assert_eq!(layout(&doc), vec![vec![vec!["A"], vec!["B"], vec!["C"]]]);
+        doc.delete(b).unwrap();
+        assert_eq!(layout(&doc), vec![vec![vec!["A"], vec!["C"]]]);
+        assert_eq!(doc.block(c).unwrap().column.unwrap().index, 1);
+    }
+
+    #[test]
+    fn backspace_does_not_merge_across_columns() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Paragraph, 0, "A"),
+            (BlockKind::Paragraph, 0, "B"),
+            (BlockKind::Paragraph, 0, ""),
+        ]);
+        let (a, b, empty) = (id_of(&doc, "A"), id_of(&doc, "B"), id_of(&doc, ""));
+        doc.move_beside(b, a).unwrap();
+        doc.move_with_children(empty, b, true).unwrap();
+        assert_eq!(layout(&doc), vec![vec![vec!["A"], vec!["B", ""]]]);
+        assert_eq!(doc.merge_with_previous(b).unwrap(), None);
+        // O vazio de baixo junta com o B, na mesma coluna.
+        assert_eq!(doc.merge_with_previous(empty).unwrap(), Some((b, 1)));
+    }
+
+    #[test]
+    fn children_stay_with_their_column() {
+        let mut doc = PageDoc::with_blocks(&[
+            (BlockKind::Toggle, 0, "T"),
+            (BlockKind::Paragraph, 1, "T1"),
+            (BlockKind::Bullet, 0, "X"),
+            (BlockKind::Bullet, 1, "X1"),
+        ]);
+        let (t, x) = (id_of(&doc, "T"), id_of(&doc, "X"));
+        assert!(doc.move_beside(x, t).unwrap());
+        assert_eq!(layout(&doc), vec![vec![vec!["T", "T1"], vec!["X", "X1"]]]);
+        assert_eq!(doc.subtree(t), Some(0..2));
+        doc.set_collapsed(t, true).unwrap();
+        assert_eq!(
+            PageDoc::hidden_blocks(&doc.blocks()),
+            [false, true, false, false]
+        );
+        // O primeiro bloco de uma coluna não indenta sob a coluna vizinha.
+        assert!(!doc.indent(x, 1).unwrap());
+    }
+
+    #[test]
+    fn groups_have_at_most_max_columns() {
+        let blocks: Vec<(BlockKind, u8, String)> = (0..=MAX_COLUMNS)
+            .map(|n| (BlockKind::Paragraph, 0, n.to_string()))
+            .collect();
+        let refs: Vec<(BlockKind, u8, &str)> = blocks
+            .iter()
+            .map(|(k, i, t)| (*k, *i, t.as_str()))
+            .collect();
+        let mut doc = PageDoc::with_blocks(&refs);
+        for n in 1..MAX_COLUMNS {
+            let (left, right) = (
+                id_of(&doc, &(n - 1).to_string()),
+                id_of(&doc, &n.to_string()),
+            );
+            assert!(doc.move_beside(right, left).unwrap());
+        }
+        let last = id_of(&doc, &MAX_COLUMNS.to_string());
+        assert!(!doc.move_beside(last, id_of(&doc, "0")).unwrap());
+        assert_eq!(layout(&doc)[0].len(), MAX_COLUMNS);
     }
 
     #[test]
