@@ -64,12 +64,36 @@ pelos secrets descritos no arquivo).
 | `nebula-theme` | paleta, gradiente, fontes e tema do gpui-component |
 | `nebula-ui` | views: workspace, sidebar, página |
 | `nebula-model` | árvore de páginas e blocos (Loro), sem GPUI |
-| `nebula-storage` | SQLite (WAL), sem GPUI |
+| `nebula-storage` | SQLite (WAL) e busca FTS5 (palavras + trechos), sem GPUI |
 | `nebula-editor` | editor de blocos da página |
 | `nebula-io` | importar e exportar (Markdown, HTML, PDF, Notion), sem GPUI |
-| `nebula-search` | reservado (a busca está no SQLite, em `nebula-storage`) |
+| `nebula-backup` | backups locais (os 5 mais recentes) e envio ao Google Drive, sem GPUI |
 
-`model`, `storage`, `search` e `io` não dependem de GPUI.
+`model`, `storage`, `io` e `backup` não dependem de GPUI. Arquivos grandes ficam
+divididos em submódulos por assunto (`editor/`, `block/`, `workspace/`).
+
+## Backup e Google Drive
+
+O app faz uma cópia do workspace por dia em `backups/`, ao lado do arquivo do
+workspace, e guarda as 5 mais recentes (Configurações → Backup automático).
+Para restaurar, feche o app e troque o `workspace.nebula` por um dos backups.
+
+O envio ao Google Drive só acontece depois que a pessoa conecta a conta nas
+Configurações (autorizando no navegador) e com o envio ligado. Os backups vão
+para a pasta "Nebula Backups", e as imagens e anexos para a subpasta `assets/`.
+O escopo é `drive.file`: o app só enxerga os arquivos que ele mesmo criou. O
+token fica no chaveiro do sistema (Keychain ou Secret Service), nunca no
+workspace.
+
+A build precisa de um cliente OAuth do Google, do tipo "App para computador",
+criado no Google Cloud Console com a Google Drive API ativada. Passe o cliente
+na compilação ou ao rodar:
+
+```sh
+NEBULA_GOOGLE_CLIENT_ID=… NEBULA_GOOGLE_CLIENT_SECRET=… cargo run -p nebula-app
+```
+
+Sem ele, a seção do Drive avisa que a integração não está configurada.
 
 ## Atalhos
 

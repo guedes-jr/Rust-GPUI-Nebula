@@ -13,6 +13,7 @@ nebula-model.workspace = true
 nebula-storage.workspace = true
 nebula-editor.workspace = true
 nebula-io.workspace = true
+nebula-backup.workspace = true
 anyhow.workspace = true
 
 [dev-dependencies]

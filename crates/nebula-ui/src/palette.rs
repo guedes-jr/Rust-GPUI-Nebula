@@ -150,10 +150,12 @@ pub(crate) enum PaletteItem {
         location: String,
     },
     Command(Command),
-    /// A busca achou o texto dentro desta página; `snippet` traz o trecho.
+    /// A busca achou o texto dentro desta página; `snippet` traz o trecho e
+    /// `terms`, o que procurar na página ao abri-la.
     Content {
         id: PageId,
         snippet: String,
+        terms: Vec<String>,
     },
     /// Criar uma página a partir de um modelo de [`TEMPLATES`].
     Template(usize),

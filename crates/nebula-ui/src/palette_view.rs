@@ -12,7 +12,7 @@ use gpui_kit::{
     px,
 };
 use nebula_model::{PageId, PageMeta, templates::TEMPLATES};
-use nebula_storage::{MATCH_END, MATCH_START};
+use nebula_storage::{MATCH_END, MATCH_START, SearchQuery};
 use nebula_theme::{MONO_FONT, accent_gradient, accent_gradient_alpha, color, palette::*};
 
 use crate::{
@@ -141,8 +141,11 @@ impl Workspace {
                 self.open_route(Route::Page(id), secondary, window, cx);
             }
             PaletteItem::Command(command) => self.run_command(command, window, cx),
-            PaletteItem::Content { id, .. } => {
-                self.open_route(Route::Page(id), secondary, window, cx)
+            PaletteItem::Content { id, terms, .. } => {
+                self.open_route(Route::Page(id), secondary, window, cx);
+                if self.active_page() == Some(id) {
+                    self.reveal_in_page(id, &terms, window, cx);
+                }
             }
             PaletteItem::Template(index) => self.create_from_template(index, secondary, window, cx),
         }
@@ -198,9 +201,7 @@ impl Workspace {
         if query.trim().chars().count() < 2 {
             return;
         }
-        let Ok(hits) = self.store_search(query) else {
-            return;
-        };
+        let query = SearchQuery::parse(query);
         let listed: Vec<PageId> = items
             .iter()
             .filter_map(|item| match item {
@@ -208,14 +209,19 @@ impl Workspace {
                 _ => None,
             })
             .collect();
+        // Folga para os resultados que só bateram no título (sem trecho).
+        let Ok(hits) = self.store_search(&query, MAX_CONTENT_HITS * 2, &listed) else {
+            return;
+        };
+        let terms = query.highlights();
         let content: Vec<PaletteItem> = hits
             .into_iter()
-            .filter(|hit| !hit.snippet.is_empty() && !listed.contains(&hit.page))
-            .filter(|hit| self.tree.get(hit.page).is_some() && !self.tree.is_hidden(hit.page))
+            .filter(|hit| !hit.snippet.is_empty())
             .take(MAX_CONTENT_HITS)
             .map(|hit| PaletteItem::Content {
                 id: hit.page,
                 snippet: hit.snippet,
+                terms: terms.clone(),
             })
             .collect();
         let at = items
@@ -393,7 +399,7 @@ impl Workspace {
                 format!("Criar página “{title}”").into(),
                 None,
             ),
-            PaletteItem::Content { id, snippet } => {
+            PaletteItem::Content { id, snippet, .. } => {
                 let page = self.tree.get(*id);
                 (
                     page_icon(page),

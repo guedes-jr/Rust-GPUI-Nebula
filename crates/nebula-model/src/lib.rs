@@ -11,6 +11,7 @@ pub mod fuzzy;
 pub mod markdown;
 mod marks;
 mod page;
+pub mod size;
 pub mod templates;
 
 pub use block::{

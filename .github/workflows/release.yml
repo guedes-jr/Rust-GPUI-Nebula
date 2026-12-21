@@ -4,7 +4,9 @@ name: Release
 # anexa ao release. Assinatura e notarização da Apple são opcionais: defina os
 # secrets MACOS_CERTIFICATE (p12 em base64), MACOS_CERTIFICATE_PASSWORD,
 # MACOS_SIGN_IDENTITY e, para notarizar, APPLE_ID, APPLE_TEAM_ID e
-# APPLE_APP_PASSWORD.
+# APPLE_APP_PASSWORD. Para a integração com o Google Drive, defina
+# NEBULA_GOOGLE_CLIENT_ID e NEBULA_GOOGLE_CLIENT_SECRET (cliente OAuth "App para
+# computador"); sem eles, o app sai sem o Drive.
 
 on:
   push:
@@ -12,6 +14,10 @@ on:
 
 permissions:
   contents: write
+
+env:
+  NEBULA_GOOGLE_CLIENT_ID: ${{ secrets.NEBULA_GOOGLE_CLIENT_ID }}
+  NEBULA_GOOGLE_CLIENT_SECRET: ${{ secrets.NEBULA_GOOGLE_CLIENT_SECRET }}
 
 jobs:
   macos:

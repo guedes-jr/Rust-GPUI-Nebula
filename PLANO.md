@@ -38,13 +38,15 @@ nebula/
 │   ├── nebula-model/          # schema de blocos sobre Loro (Page, Block, Inline marks)
 │   ├── nebula-editor/         # editor de blocos: render, seleção, cursor, comandos, slash menu
 │   ├── nebula-storage/        # SQLite, migrações, assets content-addressed
-│   ├── nebula-search/         # indexação FTS5, quick-open
+│   ├── nebula-backup/         # backups locais (5 mais recentes) e envio ao Google Drive
 │   ├── nebula-io/             # import/export: Markdown, HTML, PDF, Notion export
 │   └── nebula-sync/           # (fase futura) protocolo de sync / cloud
 └── assets/                    # fontes, ícones, gramáticas
 ```
 
-Regra: `model`, `storage`, `search` e `io` **não dependem de GPUI**. Eles ficam testáveis
+A busca (FTS5) mora em `nebula-storage`, junto da conexão SQLite.
+
+Regra: `model`, `storage`, `io` e `backup` **não dependem de GPUI**. Eles ficam testáveis
 isoladamente e podem ser reaproveitados no servidor cloud depois.
 
 ### Modelo de blocos
@@ -145,6 +147,17 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Blocos de código mostram até 50 linhas inteiros; acima disso começam recolhidos, com "Mostrar todas as N linhas".
 - [x] Colunas: arrastar um bloco para a direita de outro põe os dois lado a lado (até 5 colunas); soltar acima/abaixo de um bloco de coluna entra nela, e a última coluna esvaziada desfaz o grupo. *(no Markdown/HTML exportado as colunas saem uma embaixo da outra)*
 
+- [x] Busca melhor: índice de trechos (trigramas) que acha pedaços de palavras e de código
+      (`Store` em `AssetStore`, `::new`), `"frases exatas"` e `-exclusões`; páginas na lixeira
+      não ocupam vagas nos resultados; abrir um resultado leva o cursor ao trecho achado
+      (abrindo toggles e código recolhidos).
+- [x] Aviso de página grande (1000 blocos ou 4 MB gravados): oferece continuar numa página
+      nova, irmã, com links de ida e volta; "Continuar aqui" só volta a avisar no dobro.
+- [x] Backup automático diário guardando os 5 mais recentes, e envio ao Google Drive depois
+      que a pessoa autoriza (OAuth com PKCE, escopo `drive.file`, token no chaveiro).
+- [x] Código reorganizado: `editor.rs`, `block.rs` e `workspace.rs` divididos em submódulos
+      por assunto; o crate vazio `nebula-search` saiu.
+
 ### Fase 8 — Compartilhamento e cloud (a alinhar depois)
 Já preparado pela escolha do Loro e pelo isolamento em `nebula-sync`:
 - Publicar página como link público (HTML estático gerado pelo `nebula-io`).
@@ -163,7 +176,7 @@ Já preparado pela escolha do Loro e pelo isolamento em `nebula-sync`:
 | GPUI ainda é pré-1.0 e tem pouca documentação | Fixar a versão no `Cargo.lock`; usar o código do Zed e do gpui-component como referência; manter o editor atrás de uma interface própria. |
 | Editor de blocos é a parte mais difícil | Começar com poucos tipos de bloco e uma seleção simples; criar testes de modelo (sem UI) para cada comando. |
 | Diferenças no Linux (Wayland/X11, IME, clipboard de imagem) | CI em Ubuntu desde a Fase 0; testar em GNOME e KDE antes de fechar cada fase. |
-| Perder dados | SQLite em WAL, snapshots Loro periódicos, backup automático diário do workspace. |
+| Perder dados | SQLite em WAL, snapshots Loro periódicos, backup automático diário do workspace (feito) e cópia no Google Drive (opcional). |
 
 ---
 

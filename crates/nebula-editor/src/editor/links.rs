@@ -61,6 +61,28 @@ pub(super) fn query(text: &str, start: usize, cursor: usize) -> Option<&str> {
 }
 
 impl PageEditor {
+    /// Acrescenta no fim da página um parágrafo `prefix` + `label`, com
+    /// `label` como link para `page` ("Continua em Guia (parte 2)").
+    pub fn append_page_link(
+        &mut self,
+        prefix: &str,
+        page: PageId,
+        label: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self
+            .doc
+            .push_link_paragraph(prefix, label, &page_link(page))
+        {
+            Ok(_) => {
+                self.sync(window, cx);
+                self.changed(cx);
+            }
+            Err(error) => cx.emit(EditorEvent::Error(error.to_string().into())),
+        }
+    }
+
     /// As páginas que `[[` oferece (o workspace atualiza quando mudam).
     pub fn set_pages(&mut self, pages: Vec<PageRef>) {
         self.pages = pages;

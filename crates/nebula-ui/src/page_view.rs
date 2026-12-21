@@ -39,17 +39,19 @@ impl Workspace {
         &self,
         id: PageId,
         _window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // O editor ocupa a área toda e rola sozinho: capa, título e rodapé são
         // itens da lista dele (PageChrome), para a página ser uma rolagem só.
         match self.editors.get(&id) {
             Some(open) => div()
                 .id("page-area")
+                .relative()
                 .flex_1()
                 .h_full()
                 .min_w_0()
                 .child(open.editor.clone())
+                .children(self.render_size_warning(id, cx))
                 .into_any_element(),
             None => div().flex_1().into_any_element(),
         }

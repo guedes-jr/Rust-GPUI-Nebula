@@ -1,11 +1,17 @@
 //! Persistência do Nebula: um arquivo SQLite (modo WAL) por workspace.
 //!
-//! Guarda a árvore de páginas, o conteúdo de cada página (snapshot Loro) e
-//! configurações. Os assets e o índice FTS5 entram em migrações seguintes.
+//! Guarda a árvore de páginas, o conteúdo de cada página (snapshot Loro),
+//! configurações, o índice de busca e os links entre páginas. Imagens e anexos
+//! ficam em [`AssetLibrary`], numa pasta ao lado do arquivo.
 
 mod assets;
+mod migrations;
+mod search;
 
 pub use assets::{Asset, AssetLibrary, MAX_ASSET_SIZE, THUMBNAIL_SIZE, is_image_name};
+pub use search::{MATCH_END, MATCH_START, SearchHit, SearchQuery};
+
+use migrations::MIGRATIONS;
 
 use std::path::{Path, PathBuf};
 
@@ -15,91 +21,6 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 /// Nome do arquivo do workspace padrão.
 pub const WORKSPACE_FILE: &str = "workspace.nebula";
-
-/// Migrações em ordem. A posição + 1 é a versão em `PRAGMA user_version`.
-const MIGRATIONS: &[&str] = &[
-    // 1: árvore de páginas.
-    "CREATE TABLE pages (
-        id         BLOB PRIMARY KEY NOT NULL CHECK (length(id) = 16),
-        parent     BLOB REFERENCES pages(id) DEFERRABLE INITIALLY DEFERRED,
-        position   INTEGER NOT NULL,
-        title      TEXT NOT NULL DEFAULT '',
-        icon       TEXT,
-        favorite   INTEGER NOT NULL DEFAULT 0,
-        trashed    INTEGER NOT NULL DEFAULT 0,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL
-    ) WITHOUT ROWID;
-    CREATE INDEX pages_by_parent ON pages(parent, position);",
-    // 2: configurações e estado da sessão (abas abertas etc.).
-    "CREATE TABLE settings (
-        key   TEXT PRIMARY KEY NOT NULL,
-        value TEXT NOT NULL
-    ) WITHOUT ROWID;",
-    // 3: conteúdo das páginas (snapshot Loro) e o texto puro, para a busca.
-    "CREATE TABLE page_content (
-        page_id    BLOB PRIMARY KEY NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
-        snapshot   BLOB NOT NULL,
-        plain_text TEXT NOT NULL DEFAULT '',
-        updated_at INTEGER NOT NULL
-    ) WITHOUT ROWID;",
-    // 4: busca (FTS5, sem acentos), links entre páginas e capa. Triggers
-    // mantêm o índice igual a pages e page_content.
-    "CREATE VIRTUAL TABLE page_search USING fts5(
-        page_id UNINDEXED, title, body,
-        tokenize = 'unicode61 remove_diacritics 2'
-    );
-    INSERT INTO page_search (page_id, title, body)
-        SELECT p.id, p.title, COALESCE(c.plain_text, '')
-        FROM pages p LEFT JOIN page_content c ON c.page_id = p.id;
-    CREATE TRIGGER pages_search_insert AFTER INSERT ON pages BEGIN
-        INSERT INTO page_search (page_id, title, body) VALUES (new.id, new.title, '');
-    END;
-    CREATE TRIGGER pages_search_title AFTER UPDATE OF title ON pages BEGIN
-        UPDATE page_search SET title = new.title WHERE page_id = new.id;
-    END;
-    CREATE TRIGGER pages_search_delete AFTER DELETE ON pages BEGIN
-        DELETE FROM page_search WHERE page_id = old.id;
-    END;
-    CREATE TRIGGER content_search_insert AFTER INSERT ON page_content BEGIN
-        UPDATE page_search SET body = new.plain_text WHERE page_id = new.page_id;
-    END;
-    CREATE TRIGGER content_search_update AFTER UPDATE OF plain_text ON page_content BEGIN
-        UPDATE page_search SET body = new.plain_text WHERE page_id = new.page_id;
-    END;
-    CREATE TABLE page_links (
-        source BLOB NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
-        target BLOB NOT NULL,
-        PRIMARY KEY (source, target)
-    ) WITHOUT ROWID;
-    CREATE INDEX page_links_by_target ON page_links(target);
-    ALTER TABLE pages ADD COLUMN cover TEXT;",
-];
-
-/// Marcas em volta dos termos encontrados no trecho de um resultado.
-pub const MATCH_START: char = '\u{1}';
-pub const MATCH_END: char = '\u{2}';
-
-/// Um resultado da busca.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SearchHit {
-    pub page: PageId,
-    pub title: String,
-    /// Trecho do texto em volta do que foi achado, com os termos entre
-    /// [`MATCH_START`] e [`MATCH_END`]. Vazio se só o título bateu.
-    pub snippet: String,
-}
-
-/// A busca do FTS5 para o texto digitado: cada palavra é um prefixo, e todas
-/// precisam aparecer.
-fn fts_query(text: &str) -> Option<String> {
-    let terms: Vec<String> = text
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .map(|word| format!("\"{}\"*", word.replace('"', "\"\"")))
-        .collect();
-    (!terms.is_empty()).then(|| terms.join(" "))
-}
 
 /// Onde fica o workspace padrão: `$NEBULA_WORKSPACE`, ou a pasta de dados do
 /// usuário (`~/Library/Application Support/Nebula` no macOS,
@@ -125,6 +46,8 @@ fn user_version(conn: &Connection) -> Result<usize> {
 /// Conexão com o arquivo de um workspace.
 pub struct Store {
     conn: Connection,
+    /// O arquivo do workspace (`None` em memória).
+    path: Option<PathBuf>,
     /// O arquivo acabou de ser criado (não tinha schema).
     created: bool,
 }
@@ -139,18 +62,19 @@ impl Store {
         let conn = Connection::open(path).with_context(|| format!("abrindo {}", path.display()))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
-        Self::init(conn)
+        Self::init(conn, Some(path.to_path_buf()))
     }
 
     /// Workspace só em memória, para testes ou quando o arquivo não abre.
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    fn init(conn: Connection, path: Option<PathBuf>) -> Result<Self> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
         let mut store = Self {
             conn,
+            path,
             created: false,
         };
         store.migrate()?;
@@ -171,6 +95,11 @@ impl Store {
         tx.pragma_update(None, "user_version", MIGRATIONS.len() as i64)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// O arquivo do workspace; `None` num workspace só em memória.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
     }
 
     /// O arquivo foi criado agora, nesta abertura.
@@ -314,36 +243,6 @@ impl Store {
         Ok(())
     }
 
-    /// Busca em títulos e no texto das páginas (inclusive código e legendas),
-    /// sem diferenciar acentos. Títulos pesam mais.
-    pub fn search(&self, text: &str, limit: usize) -> Result<Vec<SearchHit>> {
-        let Some(query) = fts_query(text) else {
-            return Ok(Vec::new());
-        };
-        let mut statement = self.conn.prepare_cached(
-            "SELECT page_id, title,
-                    snippet(page_search, 2, char(1), char(2), '…', 12)
-             FROM page_search WHERE page_search MATCH ?1
-             ORDER BY bm25(page_search, 0.0, 8.0, 1.0) LIMIT ?2",
-        )?;
-        let hits = statement
-            .query_map(params![query, limit as i64], |row| {
-                let id: [u8; 16] = row.get(0)?;
-                let snippet: String = row.get(2)?;
-                Ok(SearchHit {
-                    page: PageId::from_bytes(id),
-                    title: row.get(1)?,
-                    snippet: if snippet.contains(MATCH_START) {
-                        snippet
-                    } else {
-                        String::new()
-                    },
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(hits)
-    }
-
     /// Guarda para quais páginas `source` aponta (os links `[[…]]` dela).
     pub fn set_links(&mut self, source: PageId, targets: &[PageId]) -> Result<()> {
         let tx = self.conn.transaction()?;
@@ -478,69 +377,6 @@ mod tests {
         store.save_tree(&tree).unwrap();
         (store, tree)
     }
-
-    fn titles(hits: &[SearchHit]) -> Vec<&str> {
-        hits.iter().map(|hit| hit.title.as_str()).collect()
-    }
-
-    #[test]
-    fn search_finds_titles_and_text_without_accents() {
-        let (mut store, tree) = seeded();
-        let runbooks = tree.roots().nth(3).unwrap().id;
-        store
-            .save_content(
-                runbooks,
-                b"x",
-                "Rode cargo build --release\nDepois reinicie o serviço",
-            )
-            .unwrap();
-        assert_eq!(
-            titles(&store.search("decisoes", 10).unwrap()),
-            ["Decisões (ADRs)"]
-        );
-        let hits = store.search("servico", 10).unwrap();
-        assert_eq!(titles(&hits), ["Runbooks"]);
-        assert!(
-            hits[0].snippet.contains("\u{1}serviço\u{2}"),
-            "{:?}",
-            hits[0].snippet
-        );
-        // Prefixos, várias palavras e código.
-        assert_eq!(titles(&store.search("carg rel", 10).unwrap()), ["Runbooks"]);
-        assert!(store.search("   ", 10).unwrap().is_empty());
-        assert!(
-            store.search("\"*)(", 10).unwrap().is_empty(),
-            "aspas e símbolos não quebram"
-        );
-    }
-
-    #[test]
-    fn search_follows_renames_and_deletions() {
-        let (mut store, mut tree) = seeded();
-        let snippets = tree.roots().nth(4).unwrap().id;
-        tree.rename(snippets, "Trechos úteis").unwrap();
-        store.save_tree(&tree).unwrap();
-        assert_eq!(
-            titles(&store.search("uteis", 5).unwrap()),
-            ["Trechos úteis"]
-        );
-        assert!(store.search("snippets", 5).unwrap().is_empty());
-        tree.delete(snippets).unwrap();
-        store.save_tree(&tree).unwrap();
-        assert!(store.search("uteis", 5).unwrap().is_empty());
-    }
-
-    #[test]
-    fn titles_weigh_more_than_text() {
-        let (mut store, tree) = seeded();
-        let home = tree.roots().next().unwrap().id;
-        store
-            .save_content(home, b"x", "fala de endpoints de passagem")
-            .unwrap();
-        let hits = store.search("endpoints", 5).unwrap();
-        assert_eq!(titles(&hits)[0], "Endpoints");
-    }
-
     #[test]
     fn links_and_backlinks() {
         let (mut store, tree) = seeded();
@@ -591,7 +427,7 @@ mod tests {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(MIGRATIONS[0]).unwrap();
         conn.pragma_update(None, "user_version", 1).unwrap();
-        let mut store = Store::init(conn).unwrap();
+        let mut store = Store::init(conn, None).unwrap();
         assert!(!store.is_new());
         assert_eq!(store.schema_version().unwrap(), MIGRATIONS.len());
         store.set_setting("k", "v").unwrap();
@@ -601,7 +437,7 @@ mod tests {
     fn refuses_newer_schemas() {
         let conn = Connection::open_in_memory().unwrap();
         conn.pragma_update(None, "user_version", 999).unwrap();
-        let error = Store::init(conn).err().unwrap();
+        let error = Store::init(conn, None).err().unwrap();
         assert!(error.to_string().contains("versão mais nova"));
     }
 }

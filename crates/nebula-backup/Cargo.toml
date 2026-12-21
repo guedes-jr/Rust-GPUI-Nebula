@@ -1,0 +1,38 @@
+[package]
+name = "nebula-backup"
+description = "Backups do workspace do Nebula (locais e no Google Drive), sem dependência de interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nebula-storage.workspace = true
+anyhow.workspace = true
+rusqlite = { version = "0.44.0", features = ["bundled"] }
+# HTTP para o Google Drive: o mesmo reqwest (rustls) que o gpui já usa.
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls-native-roots",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+base64 = "0.22"
+getrandom = "0.3"
+url = "2"
+
+# O token do Google fica no chaveiro do sistema: Keychain no macOS, Secret
+# Service (GNOME Keyring/KWallet) no Linux, em Rust puro.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6", features = ["apple-native"] }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring = { version = "3.6", features = ["async-secret-service", "async-io", "crypto-rust"] }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+nebula-model.workspace = true

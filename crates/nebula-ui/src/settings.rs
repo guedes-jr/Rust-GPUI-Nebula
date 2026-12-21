@@ -1,5 +1,6 @@
-//! Configurações: largura da página, tamanho e fonte do texto. Guardadas no
-//! workspace (`settings`) e aplicadas a todos os editores.
+//! Configurações: largura da página, tamanho e fonte do texto (guardadas no
+//! workspace, em `settings`, e aplicadas a todos os editores), armazenamento,
+//! backup e a lista de atalhos.
 
 use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
@@ -128,6 +129,62 @@ fn shortcuts() -> Vec<(&'static str, &'static str)> {
     ]
 }
 
+/// Uma opção clicável (marcada quando `active`).
+pub(crate) fn chip(
+    id: SharedString,
+    label: SharedString,
+    active: bool,
+) -> impl gpui_kit::StatefulInteractiveElement + IntoElement {
+    div()
+        .id(id)
+        .test_support()
+        .px_3()
+        .py_1p5()
+        .rounded_md()
+        .text_sm()
+        .cursor_pointer()
+        .border_1()
+        .map(|this| {
+            if active {
+                this.border_color(color(ACCENT_VIOLET))
+                    .bg(accent_gradient_alpha(0.18))
+                    .text_color(color(TEXT_PRIMARY))
+            } else {
+                this.border_color(color(BORDER))
+                    .text_color(color(TEXT_SECONDARY))
+                    .hover(|style| style.bg(color(BG_HOVER)))
+            }
+        })
+        .child(label)
+}
+
+/// Uma seção da tela: título, explicação e as opções.
+pub(crate) fn section(
+    title: impl Into<SharedString>,
+    hint: impl Into<SharedString>,
+    options: Vec<AnyElement>,
+) -> gpui_kit::Div {
+    v_flex()
+        .gap_2()
+        .child(
+            v_flex()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(color(TEXT_PRIMARY))
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(color(TEXT_MUTED))
+                        .child(hint.into()),
+                ),
+        )
+        .child(h_flex().flex_wrap().gap_2().children(options))
+}
+
 impl Workspace {
     pub(crate) fn set_settings(&mut self, settings: Settings, cx: &mut Context<Self>) {
         if self.settings == settings {
@@ -155,46 +212,6 @@ impl Workspace {
 
     pub(crate) fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings;
-        let option = |id: SharedString, label: SharedString, active: bool| {
-            div()
-                .id(id)
-                .test_support()
-                .px_3()
-                .py_1p5()
-                .rounded_md()
-                .text_sm()
-                .cursor_pointer()
-                .border_1()
-                .map(|this| {
-                    if active {
-                        this.border_color(color(ACCENT_VIOLET))
-                            .bg(accent_gradient_alpha(0.18))
-                            .text_color(color(TEXT_PRIMARY))
-                    } else {
-                        this.border_color(color(BORDER))
-                            .text_color(color(TEXT_SECONDARY))
-                            .hover(|style| style.bg(color(BG_HOVER)))
-                    }
-                })
-                .child(label)
-        };
-        let section = |title: &'static str, hint: &'static str, options: Vec<AnyElement>| {
-            v_flex()
-                .gap_2()
-                .child(
-                    v_flex()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(color(TEXT_PRIMARY))
-                                .child(title),
-                        )
-                        .child(div().text_xs().text_color(color(TEXT_MUTED)).child(hint)),
-                )
-                .child(h_flex().flex_wrap().gap_2().children(options))
-        };
-
         let widths: Vec<AnyElement> = [
             (PageWidth::Normal, "Normal"),
             (PageWidth::Wide, "Larga"),
@@ -202,7 +219,7 @@ impl Workspace {
         ]
         .into_iter()
         .map(|(width, label)| {
-            option(
+            chip(
                 SharedString::from(format!("width-{label}")),
                 label.into(),
                 settings.width == width,
@@ -222,7 +239,7 @@ impl Workspace {
         let sizes: Vec<AnyElement> = TEXT_SIZES
             .into_iter()
             .map(|size| {
-                option(
+                chip(
                     SharedString::from(format!("size-{size}")),
                     format!("{size}px").into(),
                     settings.text_size == size,
@@ -245,7 +262,7 @@ impl Workspace {
         ]
         .into_iter()
         .map(|(font, label)| {
-            option(
+            chip(
                 SharedString::from(format!("font-{label}")),
                 label.into(),
                 settings.font == font,
@@ -325,7 +342,7 @@ impl Workspace {
                         "Armazenamento",
                         "Apaga imagens e anexos que nenhuma página usa (inclusive as da lixeira)",
                         vec![
-                            option(
+                            chip(
                                 "clean-assets".into(),
                                 "Limpar arquivos não usados".into(),
                                 false,
@@ -334,6 +351,7 @@ impl Workspace {
                             .into_any_element(),
                         ],
                     ))
+                    .child(self.render_backup_section(cx))
                     .child(
                         v_flex()
                             .gap_2()
