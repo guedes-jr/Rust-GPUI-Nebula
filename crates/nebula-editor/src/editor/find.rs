@@ -68,7 +68,12 @@ impl PageEditor {
     }
 
     /// Expande os toggles recolhidos acima de `index` que o escondem.
-    fn expand_ancestors(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn expand_ancestors(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let column = self.rows[index].block.column;
         let mut level = self.rows[index].block.indent;
         let mut collapsed = Vec::new();

@@ -4,7 +4,7 @@
 
 use gpui_kit::{
     AnyElement, Context, FontWeight, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _,
+    TestSupportExt as _, Window,
     component::{h_flex, v_flex},
     div,
     prelude::*,
@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use nebula_theme::{accent_gradient, accent_gradient_alpha, color, palette::*};
 
-use crate::workspace::Workspace;
+use crate::workspace::{Route, Workspace};
 
 /// Chave, em `settings`, das configurações.
 pub(crate) const SETTINGS_KEY: &str = "preferences";
@@ -106,6 +106,27 @@ impl Settings {
     }
 }
 
+/// As partes da tela de configurações.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum SettingsTab {
+    #[default]
+    Appearance,
+    Connections,
+    Backup,
+    Updates,
+    Shortcuts,
+}
+
+impl SettingsTab {
+    const ALL: [(SettingsTab, &'static str); 5] = [
+        (SettingsTab::Appearance, "Aparência"),
+        (SettingsTab::Connections, "Conexões"),
+        (SettingsTab::Backup, "Backup"),
+        (SettingsTab::Updates, "Atualizações"),
+        (SettingsTab::Shortcuts, "Atalhos"),
+    ];
+}
+
 /// Os atalhos, para a tela de configurações.
 fn shortcuts() -> Vec<(&'static str, &'static str)> {
     let mac = cfg!(target_os = "macos");
@@ -195,6 +216,26 @@ impl Workspace {
             .set_setting(SETTINGS_KEY, &settings.encode())
             .ok();
         self.apply_settings(cx);
+        cx.notify();
+    }
+
+    /// Mostra uma parte das configurações.
+    pub(crate) fn open_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_tab = tab;
+        if tab == SettingsTab::Backup {
+            self.refresh_backups();
+        }
+        if tab == SettingsTab::Connections {
+            self.show_saved_model(window, cx);
+        }
+        if self.route() != Some(Route::Settings) {
+            self.navigate(Route::Settings, window, cx);
+        }
         cx.notify();
     }
 
@@ -294,6 +335,41 @@ impl Workspace {
             })
             .collect();
 
+        let page = v_flex().gap_8();
+        let content = match self.settings_tab {
+            SettingsTab::Appearance => page
+                .child(section(
+                    "Largura da página",
+                    "Quanto da janela o texto ocupa",
+                    widths,
+                ))
+                .child(section(
+                    "Tamanho do texto",
+                    "Os títulos e o código acompanham",
+                    sizes,
+                ))
+                .child(section("Fonte do texto", "Usada nas páginas", fonts)),
+            SettingsTab::Connections => page
+                .child(self.render_google_card(cx))
+                .child(div().h(px(1.)).bg(color(BORDER_SUBTLE)))
+                .child(self.render_ai_settings(cx)),
+            SettingsTab::Backup => page.child(self.render_backup_section(cx)).child(section(
+                "Armazenamento",
+                "Apaga imagens e anexos que nenhuma página usa (as da lixeira contam como em uso)",
+                vec![
+                    chip(
+                        "clean-assets".into(),
+                        "Limpar arquivos não usados".into(),
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.clean_unused_assets(cx)))
+                    .into_any_element(),
+                ],
+            )),
+            SettingsTab::Updates => page.child(self.render_update_section(cx)),
+            SettingsTab::Shortcuts => page.child(v_flex().children(shortcut_rows)),
+        };
+
         div()
             .id("settings-scroll")
             .flex_1()
@@ -327,43 +403,25 @@ impl Workspace {
                                     .bg(accent_gradient()),
                             ),
                     )
-                    .child(section(
-                        "Largura da página",
-                        "Quanto da janela o texto ocupa",
-                        widths,
-                    ))
-                    .child(section(
-                        "Tamanho do texto",
-                        "Os títulos e o código acompanham",
-                        sizes,
-                    ))
-                    .child(section("Fonte do texto", "Usada nas páginas", fonts))
-                    .child(section(
-                        "Armazenamento",
-                        "Apaga imagens e anexos que nenhuma página usa (inclusive as da lixeira)",
-                        vec![
-                            chip(
-                                "clean-assets".into(),
-                                "Limpar arquivos não usados".into(),
-                                false,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| this.clean_unused_assets(cx)))
-                            .into_any_element(),
-                        ],
-                    ))
-                    .child(self.render_backup_section(cx))
                     .child(
-                        v_flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(color(TEXT_PRIMARY))
-                                    .child("Atalhos"),
-                            )
-                            .child(v_flex().children(shortcut_rows)),
-                    ),
+                        h_flex().flex_wrap().gap_2().children(
+                            SettingsTab::ALL.into_iter().enumerate().map(
+                                |(index, (tab, label))| {
+                                    chip(
+                                        SharedString::from(format!("settings-tab-{index}")),
+                                        label.into(),
+                                        self.settings_tab == tab,
+                                    )
+                                    .on_click(cx.listener(
+                                        move |this, _, window, cx| {
+                                            this.open_settings_tab(tab, window, cx)
+                                        },
+                                    ))
+                                },
+                            ),
+                        ),
+                    )
+                    .child(content),
             )
     }
 }

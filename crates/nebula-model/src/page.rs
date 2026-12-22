@@ -391,6 +391,61 @@ impl PageTree {
         Ok(removed)
     }
 
+    /// Tira só `id` da árvore; as filhas vão para a raiz. Para uma exclusão
+    /// vinda de outro dispositivo, que já traz as descendentes que saíram.
+    pub fn remove_single(&mut self, id: PageId) {
+        self.pages.retain(|page| page.id != id);
+        for page in &mut self.pages {
+            if page.parent == Some(id) {
+                page.parent = None;
+                page.touch();
+            }
+        }
+    }
+
+    /// A irmã logo antes de `id` (contando as da lixeira), para guardar a
+    /// posição da página sem depender de índices.
+    pub fn previous_sibling(&self, id: PageId) -> Option<PageId> {
+        let index = self.index_of(id).ok()?;
+        let parent = self.pages[index].parent;
+        self.pages[..index]
+            .iter()
+            .rev()
+            .find(|page| page.parent == parent)
+            .map(|page| page.id)
+    }
+
+    /// Põe na árvore a versão de uma página vinda de outro dispositivo, com os
+    /// horários dela, logo depois de `after` (ou no começo, sem `after`). Uma
+    /// mãe que não existe aqui, ou que formaria um ciclo, vira a raiz.
+    pub fn apply_remote(&mut self, mut page: PageMeta, after: Option<PageId>) {
+        let known = self.index_of(page.id).is_ok();
+        page.parent = page.parent.filter(|parent| {
+            self.index_of(*parent).is_ok() && !(known && self.subtree(page.id).contains(parent))
+        });
+        self.pages.retain(|other| other.id != page.id);
+        let anchor = after.and_then(|after| {
+            self.pages
+                .iter()
+                .position(|other| other.id == after && other.parent == page.parent)
+        });
+        let index = match (anchor, after) {
+            (Some(anchor), _) => anchor + 1,
+            // A irmã de referência não está aqui: vai para o fim.
+            (None, Some(_)) => {
+                let parent = page.parent;
+                self.insert_at_end_of(parent, page);
+                return;
+            }
+            (None, None) => self
+                .pages
+                .iter()
+                .position(|other| other.parent == page.parent)
+                .unwrap_or(self.pages.len()),
+        };
+        self.pages.insert(index, page);
+    }
+
     /// Workspace inicial, criado na primeira vez que o app abre.
     pub fn starter() -> Self {
         let mut tree = Self::default();

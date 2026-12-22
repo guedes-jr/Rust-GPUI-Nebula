@@ -43,6 +43,12 @@ impl Workspace {
         match route {
             Some(Route::Trash) => (None, "Lixeira".into()),
             Some(Route::Settings) => (None, "Configurações".into()),
+            Some(Route::Docs(slug)) => (
+                None,
+                crate::docs::find(slug)
+                    .map_or("Docs", |doc| doc.title)
+                    .into(),
+            ),
             Some(Route::Page(id)) => match self.tree.get(id) {
                 Some(page) => (
                     page.icon.clone().map(SharedString::from),

@@ -6,7 +6,7 @@
 //!   workspace.
 //! - **Google Drive**: só depois que a pessoa conecta a conta (autorizando no
 //!   navegador, na página do Google) e com o envio ligado. Cada backup vai
-//!   também para a pasta "Nebula Backups" do Drive dela, junto com os assets.
+//!   também para a pasta "Nebula" do Drive dela, junto com os assets.
 //!
 //! O trabalho de disco e rede roda numa thread à parte ([`unblock`]).
 
@@ -20,15 +20,17 @@ use std::{
 };
 
 use anyhow::Result;
+use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Task, div, prelude::*,
+    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Task, Window, div,
+    prelude::*,
 };
 use nebula_backup::{
     BackupFile, KEEP_BACKUPS, backup_dir, backup_due, create_backup,
     drive::{
         self, Authorization, AuthorizationLost, Drive, OAuthClient, ROOT_FOLDER, UploadReport,
     },
-    list_backups,
+    list_backups, list_safety_copies,
 };
 use nebula_model::now_millis;
 use nebula_storage::AssetLibrary;
@@ -37,7 +39,7 @@ use nebula_theme::{color, palette::*};
 use crate::{
     blocking::unblock,
     settings::{chip, section},
-    workspace::Workspace,
+    workspace::{Workspace, WorkspaceEvent},
 };
 
 /// `off` desliga o backup automático (ligado por padrão).
@@ -78,6 +80,10 @@ pub(crate) struct BackupState {
     pub(crate) last_upload: Option<i64>,
     pub(crate) error: Option<SharedString>,
     pub(crate) drive: DriveStatus,
+    /// Os backups e as cópias de segurança, para restaurar.
+    pub(crate) files: Vec<(BackupFile, bool)>,
+    /// O que a pessoa pediu para restaurar e ainda não confirmou.
+    confirm: Option<PathBuf>,
     cancel_connect: Option<Arc<AtomicBool>>,
     _scheduler: Option<Task<()>>,
 }
@@ -93,6 +99,8 @@ impl BackupState {
             last_upload: None,
             error: None,
             drive: DriveStatus::Unavailable,
+            files: Vec::new(),
+            confirm: None,
             cancel_connect: None,
             _scheduler: None,
         }
@@ -110,11 +118,11 @@ impl Workspace {
         self.store.path().map(backup_dir)
     }
 
-    fn read_flag(&self, key: &str) -> Option<String> {
+    pub(crate) fn read_flag(&self, key: &str) -> Option<String> {
         self.store.setting(key).ok().flatten()
     }
 
-    fn write_setting(&mut self, key: &str, value: &str) {
+    pub(crate) fn write_setting(&mut self, key: &str, value: &str) {
         if let Err(error) = self.store.set_setting(key, value) {
             self.backup.error = Some(format!("Não foi possível salvar: {error:#}").into());
         }
@@ -210,7 +218,10 @@ impl Workspace {
             return;
         };
         match outcome.backup {
-            Ok(file) => self.backup.last_backup = Some(file.created_at),
+            Ok(file) => {
+                self.backup.last_backup = Some(file.created_at);
+                self.refresh_backups();
+            }
             Err(error) => {
                 self.backup.error = Some(format!("O backup falhou: {error:#}").into());
                 cx.notify();
@@ -259,7 +270,7 @@ impl Workspace {
 
     /// Abre a página de autorização do Google no navegador e espera a pessoa
     /// autorizar. Autorizado, liga o envio e manda o primeiro backup.
-    pub(crate) fn connect_drive(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn connect_drive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(client) = OAuthClient::configured() else {
             return;
         };
@@ -279,7 +290,7 @@ impl Workspace {
         cx.notify();
 
         let executor = cx.background_executor().clone();
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let connected = unblock(executor, move || -> Result<String> {
                 let http = drive::http_client()?;
                 let tokens = authorization.finish(&http, CONNECT_TIMEOUT, &cancel)?;
@@ -290,14 +301,15 @@ impl Workspace {
                 drive.account_email()
             })
             .await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
                 this.backup.cancel_connect = None;
                 match connected {
                     Some(Ok(account)) => {
                         this.write_setting(ACCOUNT_SETTING, &account);
                         this.backup.drive = DriveStatus::Connected { account };
                         this.set_drive_upload(true, cx);
-                        this.run_backup(true, cx);
+                        this.set_sync(true, window, cx);
+                        this.run_backup(false, cx);
                     }
                     Some(Err(error)) => {
                         this.backup.drive = DriveStatus::Disconnected;
@@ -328,6 +340,7 @@ impl Workspace {
     pub(crate) fn disconnect_drive(&mut self, cx: &mut Context<Self>) {
         self.forget_drive_account();
         self.set_drive_upload(false, cx);
+        self.stop_sync(cx);
         let executor = cx.background_executor().clone();
         cx.spawn(async move |this, cx| {
             let result = unblock(executor, || -> Result<()> {
@@ -353,12 +366,92 @@ impl Workspace {
         cx.notify();
     }
 
-    fn forget_drive_account(&mut self) {
+    pub(crate) fn forget_drive_account(&mut self) {
         self.write_setting(ACCOUNT_SETTING, "");
         self.backup.drive = match OAuthClient::configured() {
             Some(_) => DriveStatus::Disconnected,
             None => DriveStatus::Unavailable,
         };
+    }
+
+    pub(crate) fn refresh_backups(&mut self) {
+        let Some(folder) = self.backup_folder() else {
+            return;
+        };
+        let backups = list_backups(&folder).into_iter().map(|file| (file, false));
+        let copies = list_safety_copies(&folder)
+            .into_iter()
+            .map(|file| (file, true));
+        self.backup.files = backups.chain(copies).collect();
+        self.backup.confirm = None;
+    }
+
+    /// Pede à janela para trocar o workspace pelo backup.
+    pub(crate) fn request_restore(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.backup.running || self.sync.running {
+            self.notify_user("Espere o backup ou a sincronização terminar", cx);
+            return;
+        }
+        cx.emit(WorkspaceEvent::Restore(path));
+    }
+
+    fn render_restore(&self, cx: &mut Context<Self>) -> gpui_kit::Div {
+        let now = now_millis();
+        let rows: Vec<AnyElement> = self
+            .backup
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, (file, safety))| {
+                let path = file.path.clone();
+                let asked = self.backup.confirm.as_ref() == Some(&path);
+                let what = if *safety {
+                    "Cópia de antes de restaurar"
+                } else {
+                    "Backup"
+                };
+                let button = chip(
+                    SharedString::from(format!("restore-{index}")),
+                    if asked {
+                        "Confirmar: trocar tudo por este"
+                    } else {
+                        "Restaurar"
+                    }
+                    .into(),
+                    asked,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if asked {
+                        this.request_restore(path.clone(), cx);
+                    } else {
+                        this.backup.confirm = Some(path.clone());
+                        cx.notify();
+                    }
+                }));
+                h_flex()
+                    .justify_between()
+                    .py_1()
+                    .text_sm()
+                    .text_color(color(TEXT_SECONDARY))
+                    .child(format!(
+                        "{what} · {} · {:.1} MB",
+                        ago(file.created_at, now),
+                        file.size as f64 / 1024. / 1024.
+                    ))
+                    .child(button)
+                    .into_any_element()
+            })
+            .collect();
+        section(
+            "Restaurar",
+            if rows.is_empty() {
+                "Os backups aparecem aqui"
+            } else {
+                "O estado atual é guardado antes, e também aparece nesta lista"
+            },
+            Vec::new(),
+        )
+        .child(v_flex().children(rows))
     }
 
     /// Abre a pasta dos backups no Finder/gerenciador de arquivos.
@@ -367,6 +460,132 @@ impl Workspace {
             std::fs::create_dir_all(&folder).ok();
             cx.open_with_system(&folder);
         }
+    }
+
+    /// A conta Google: entrar, sincronizar e enviar os backups.
+    pub(crate) fn render_google_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let state = &self.backup;
+        let now = now_millis();
+        let error = |error: &Option<SharedString>| {
+            error
+                .clone()
+                .map(|error| div().text_xs().text_color(color(DANGER)).child(error))
+        };
+        if self.store.path().is_none() {
+            return section(
+                "Conta Google",
+                "Este workspace está só na memória",
+                Vec::new(),
+            )
+            .into_any_element();
+        }
+        let account = match &state.drive {
+            DriveStatus::Connected { account } => account.clone(),
+            other => {
+                let (hint, button) = match other {
+                    DriveStatus::Unavailable => (
+                        "Esta versão do Nebula foi compilada sem o acesso ao Google \
+                         (NEBULA_GOOGLE_CLIENT_ID)",
+                        None,
+                    ),
+                    DriveStatus::Connecting => (
+                        "Termine de entrar na página do Google que abriu no navegador",
+                        Some(
+                            chip("drive-cancel".into(), "Cancelar".into(), false)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.cancel_drive_connect(cx)),
+                                )
+                                .into_any_element(),
+                        ),
+                    ),
+                    _ => {
+                        (
+                            "Entre com a mesma conta nos seus computadores e as páginas aparecem em \
+                         todos. Elas ficam na pasta \"Nebula\" do seu Drive, e o Nebula só \
+                         enxerga os arquivos que ele mesmo cria lá.",
+                            Some(
+                                chip("drive-connect".into(), "Entrar com o Google".into(), true)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.connect_drive(window, cx)
+                                    }))
+                                    .into_any_element(),
+                            ),
+                        )
+                    }
+                };
+                return section("Conta Google", hint, button.into_iter().collect())
+                    .children(error(&state.error))
+                    .into_any_element();
+            }
+        };
+        let switch = |on_id: &'static str, off_id: &'static str, active: bool| {
+            (
+                chip(on_id.into(), "Ligado".into(), active),
+                chip(off_id.into(), "Desligado".into(), !active),
+            )
+        };
+        let (sync_on, sync_off) = switch("sync-on", "sync-off", self.sync.enabled);
+        let (upload_on, upload_off) = switch("drive-upload-on", "drive-upload-off", state.upload);
+        v_flex()
+            .gap_5()
+            .child(section(
+                format!("Conta Google · {account}"),
+                "Sair não apaga nada: as páginas ficam aqui e no Drive",
+                vec![
+                    chip("drive-disconnect".into(), "Sair da conta".into(), false)
+                        .on_click(cx.listener(|this, _, _, cx| this.disconnect_drive(cx)))
+                        .into_any_element(),
+                ],
+            ))
+            .child(
+                section(
+                    "Sincronizar as páginas",
+                    match (self.sync.running, self.sync.last) {
+                        (true, _) => "Sincronizando…".to_string(),
+                        (_, Some(at)) => format!("Última vez: {}", ago(at, now)),
+                        _ => "Entre os computadores que usam esta conta".into(),
+                    },
+                    vec![
+                        sync_on
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.set_sync(true, window, cx)),
+                            )
+                            .into_any_element(),
+                        sync_off
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.set_sync(false, window, cx)),
+                            )
+                            .into_any_element(),
+                        chip("sync-now".into(), "Sincronizar agora".into(), false)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.sync_now(true, window, cx)),
+                            )
+                            .into_any_element(),
+                    ],
+                )
+                .children(error(&self.sync.error)),
+            )
+            .child(
+                section(
+                    "Enviar os backups ao Drive",
+                    match state.last_upload {
+                        Some(at) => format!("Último envio: {}", ago(at, now)),
+                        None => "Uma cópia do workspace inteiro, além das páginas".into(),
+                    },
+                    vec![
+                        upload_on
+                            .on_click(cx.listener(|this, _, _, cx| this.set_drive_upload(true, cx)))
+                            .into_any_element(),
+                        upload_off
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_drive_upload(false, cx)),
+                            )
+                            .into_any_element(),
+                    ],
+                )
+                .children(error(&state.error)),
+            )
+            .into_any_element()
     }
 
     pub(crate) fn render_backup_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -413,55 +632,8 @@ impl Workspace {
             None => "Nenhum backup ainda".into(),
         };
 
-        let (drive_hint, drive_options): (String, Vec<AnyElement>) = match &state.drive {
-            DriveStatus::Unavailable => (
-                "Esta build não tem um cliente OAuth do Google configurado \
-                 (NEBULA_GOOGLE_CLIENT_ID)"
-                    .into(),
-                Vec::new(),
-            ),
-            DriveStatus::Disconnected => (
-                format!(
-                    "Envia cada backup também para a pasta \"{ROOT_FOLDER}\" do seu Drive. \
-                     O Nebula só enxerga os arquivos que ele mesmo cria lá."
-                ),
-                vec![
-                    toggle("drive-connect", "Conectar ao Google Drive", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.connect_drive(cx)))
-                        .into_any_element(),
-                ],
-            ),
-            DriveStatus::Connecting => (
-                "Autorize o acesso na página do Google que abriu no navegador".into(),
-                vec![
-                    toggle("drive-cancel", "Cancelar", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_drive_connect(cx)))
-                        .into_any_element(),
-                ],
-            ),
-            DriveStatus::Connected { account } => (
-                match state.last_upload {
-                    Some(at) => {
-                        format!("Conectado como {account} · último envio: {}", ago(at, now))
-                    }
-                    None => format!("Conectado como {account}"),
-                },
-                vec![
-                    toggle("drive-upload-on", "Enviar backups", state.upload)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_drive_upload(true, cx)))
-                        .into_any_element(),
-                    toggle("drive-upload-off", "Não enviar", !state.upload)
-                        .on_click(cx.listener(|this, _, _, cx| this.set_drive_upload(false, cx)))
-                        .into_any_element(),
-                    toggle("drive-disconnect", "Desconectar", false)
-                        .on_click(cx.listener(|this, _, _, cx| this.disconnect_drive(cx)))
-                        .into_any_element(),
-                ],
-            ),
-        };
-
-        gpui_kit::component::v_flex()
-            .gap_4()
+        v_flex()
+            .gap_8()
             .child(section(
                 "Backup automático",
                 format!(
@@ -471,7 +643,7 @@ impl Workspace {
                 auto,
             ))
             .child(section(last, "Imagens e anexos ficam na pasta assets, ao lado", actions))
-            .child(section("Google Drive", drive_hint, drive_options))
+            .child(self.render_restore(cx))
             .when_some(state.error.clone(), |this, error| {
                 this.child(div().text_xs().text_color(color(DANGER)).child(error))
             })
@@ -491,7 +663,7 @@ fn send_to_drive(
 }
 
 /// "agora há pouco", "há 5 minutos", "há 3 horas", "há 2 dias".
-fn ago(then: i64, now: i64) -> String {
+pub(crate) fn ago(then: i64, now: i64) -> String {
     let minutes = (now - then).max(0) / 60_000;
     let plural = |n: i64, one: &str, many: &str| {
         if n == 1 {

@@ -83,4 +83,32 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     CREATE TRIGGER content_trigram_update AFTER UPDATE OF plain_text ON page_content BEGIN
         UPDATE page_search_trigram SET body = new.plain_text WHERE page_id = new.page_id;
     END;",
+    // 6: histórico das páginas (cada versão são poucos bytes: aponta para um
+    // ponto do histórico que já está no snapshot), o estado da sincronização,
+    // as páginas excluídas (para excluir nos outros dispositivos) e as cópias
+    // compartilhadas.
+    "CREATE TABLE page_versions (
+        page_id    BLOB NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+        saved_at   INTEGER NOT NULL,
+        reason     TEXT NOT NULL DEFAULT '',
+        version    BLOB NOT NULL,
+        PRIMARY KEY (page_id, saved_at)
+    ) WITHOUT ROWID;
+    CREATE TABLE page_sync (
+        page_id   BLOB PRIMARY KEY NOT NULL,
+        remote_id TEXT NOT NULL,
+        checksum  TEXT NOT NULL,
+        local     TEXT NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE deleted_pages (
+        page_id    BLOB PRIMARY KEY NOT NULL,
+        deleted_at INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    CREATE TABLE page_shares (
+        page_id   BLOB PRIMARY KEY NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+        file_id   TEXT NOT NULL,
+        link      TEXT NOT NULL,
+        audience  TEXT NOT NULL,
+        shared_at INTEGER NOT NULL
+    ) WITHOUT ROWID;",
 ];

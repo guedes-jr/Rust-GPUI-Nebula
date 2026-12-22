@@ -46,7 +46,7 @@ impl Workspace {
     }
 
     /// A página e as subpáginas visíveis, prontas para exportar.
-    fn export_pages(&self, root: PageId, cx: &App) -> Vec<ExportPage> {
+    pub(crate) fn export_pages(&self, root: PageId, cx: &App) -> Vec<ExportPage> {
         self.tree
             .subtree(root)
             .into_iter()
@@ -157,6 +157,20 @@ impl Workspace {
     /// nenhuma capa usa.
     pub(crate) fn clean_unused_assets(&mut self, cx: &mut Context<Self>) {
         self.flush(cx);
+        // Não dá para saber o que uma página ilegível usa.
+        let unreadable = self.tree.all().iter().any(|page| {
+            !self.editors.contains_key(&page.id)
+                && match self.store.load_content(page.id) {
+                    Ok(Some(snapshot)) => PageDoc::from_snapshot(&snapshot).is_err(),
+                    Ok(None) => false,
+                    Err(_) => true,
+                }
+        });
+        if unreadable {
+            self.save_error = Some("Há uma página ilegível: nada foi apagado".into());
+            cx.notify();
+            return;
+        }
         let mut keep = std::collections::HashSet::new();
         for page in self.tree.all() {
             if let Some(asset) = page

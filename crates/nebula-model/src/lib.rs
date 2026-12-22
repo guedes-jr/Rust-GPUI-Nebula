@@ -16,7 +16,8 @@ pub mod templates;
 
 pub use block::{
     Align, AssetInfo, Block, BlockId, BlockKind, ColumnGroup, ColumnSlot, DocError, DocResult,
-    MAX_COLUMNS, MAX_INDENT, MIN_IMAGE_WIDTH, PageDoc, column_groups, markdown_shortcut,
+    MAX_COLUMNS, MAX_INDENT, MIN_IMAGE_WIDTH, Merged, PageDoc, Tone, column_groups,
+    markdown_shortcut,
 };
 pub use marks::{InlineShortcut, Mark, Marks, Span, covers, inline_shortcut, marks_at};
 

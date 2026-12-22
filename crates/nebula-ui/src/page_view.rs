@@ -18,6 +18,8 @@ use nebula_theme::{accent_gradient, color, palette::*};
 use crate::{assets::LucideIcon, workspace::Workspace};
 
 const PAGE_MAX_WIDTH: f32 = 760.;
+/// Quanto do ícone (64px) fica sobre a capa.
+const ICON_OVERLAP: f32 = 40.;
 
 /// Coluna central com a largura de leitura, rolável.
 fn page_column(id: &'static str) -> (gpui_kit::Stateful<gpui_kit::Div>, gpui_kit::Div) {
@@ -52,9 +54,46 @@ impl Workspace {
                 .min_w_0()
                 .child(open.editor.clone())
                 .children(self.render_size_warning(id, cx))
+                .children(self.render_cover_picker(id, cx))
                 .into_any_element(),
-            None => div().flex_1().into_any_element(),
+            None => self.render_unreadable(id, cx),
         }
+    }
+
+    /// No lugar de uma página cujo conteúdo não deu para ler.
+    fn render_unreadable(&self, id: PageId, cx: &mut Context<Self>) -> AnyElement {
+        let Some(error) = self.unreadable.get(&id).cloned() else {
+            return div().flex_1().into_any_element();
+        };
+        v_flex()
+            .id("page-unreadable")
+            .test_support()
+            .flex_1()
+            .items_center()
+            .justify_center()
+            .gap_3()
+            .p_12()
+            .child(div().text_lg().child("Não foi possível ler esta página"))
+            .child(
+                div()
+                    .max_w(px(460.))
+                    .text_sm()
+                    .text_color(color(TEXT_MUTED))
+                    .child(format!(
+                        "Ela continua guardada como está, e o Nebula não grava por cima. \
+                         Você pode restaurar um backup de antes do problema. ({error})"
+                    )),
+            )
+            .child(
+                Button::new("open-backups")
+                    .primary()
+                    .small()
+                    .label("Ver backups")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings_tab(crate::settings::SettingsTab::Backup, window, cx)
+                    })),
+            )
+            .into_any_element()
     }
 
     /// Capa, ícone e título da página, no topo da lista do editor.
@@ -63,6 +102,12 @@ impl Workspace {
             return div().into_any_element();
         };
         let cover = self.render_cover(page, cx);
+        // Com capa, o ícone fica sobre a borda dela e o título logo abaixo.
+        let top = match (cover.is_some(), page.icon.is_some()) {
+            (true, true) => 0.,
+            (true, false) => 16.,
+            (false, _) => 64.,
+        };
         v_flex()
             .w_full()
             .children(cover)
@@ -72,7 +117,7 @@ impl Workspace {
                         .w_full()
                         .max_w(px(self.settings.page_width()))
                         .px_12()
-                        .pt_16()
+                        .pt(px(top))
                         .pb_6()
                         .child(self.page_header(page, cx)),
                 ),
@@ -112,13 +157,16 @@ impl Workspace {
     }
 
     fn page_header(&self, page: &PageMeta, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_cover = page.cover.is_some();
+        let over_cover = page.cover.is_some() && page.icon.is_some();
         v_flex()
             .id("page-header")
             .group("page-header")
             .gap_3()
             .relative()
-            .child(self.render_header_actions(page, cx))
+            // Com ícone e capa não há o que adicionar: a linha some.
+            .when(!over_cover, |this| {
+                this.child(self.render_header_actions(page, cx))
+            })
             .when_some(page.icon.clone(), |this, icon| {
                 this.child(
                     div()
@@ -128,8 +176,7 @@ impl Workspace {
                         .rounded_lg()
                         .cursor_pointer()
                         .hover(|style| style.bg(color(BG_HOVER)))
-                        // Com capa, o ícone sobe um pouco sobre ela.
-                        .when(has_cover, |this| this.mt(px(-58.)))
+                        .when(over_cover, |this| this.mt(px(-ICON_OVERLAP)))
                         .text_size(px(48.))
                         .line_height(px(64.))
                         .flex()

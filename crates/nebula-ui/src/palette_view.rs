@@ -176,6 +176,11 @@ impl Workspace {
             Command::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             Command::Import => self.import_markdown(window, cx),
             Command::Settings => self.navigate(Route::Settings, window, cx),
+            Command::Docs => self.navigate(Route::Docs(crate::docs::HOME), window, cx),
+            Command::WhatsNew => self.navigate(Route::Docs("novidades"), window, cx),
+            Command::AiAsk => self.open_ai_question(window, cx),
+            Command::AiOrganize => self.open_ai_organizer(window, cx),
+            Command::SyncNow => self.sync_now(true, window, cx),
             command => {
                 let Some(id) = self.active_page() else {
                     return;
@@ -189,6 +194,9 @@ impl Workspace {
                     }
                     Command::ExportPdf => self.export_pdf(id, cx),
                     Command::CopyMarkdown => self.copy_page_markdown(id, cx),
+                    Command::History => self.open_history(id, window, cx),
+                    Command::Share => self.open_share(id, window, cx),
+                    Command::AiPage => self.open_ai_page(id, window, cx),
                     _ => {}
                 }
             }
@@ -583,6 +591,11 @@ fn command_icon(command: Command) -> impl IntoElement {
             Icon::new(IconName::ExternalLink)
         }
         Command::CopyMarkdown => Icon::new(IconName::Copy),
+        Command::History => Icon::new(IconName::Undo2),
+        Command::Share => Icon::new(IconName::ExternalLink),
+        Command::AiPage | Command::AiAsk | Command::AiOrganize => Icon::new(IconName::Bot),
+        Command::Docs | Command::WhatsNew => Icon::new(IconName::BookOpen),
+        Command::SyncNow => Icon::new(IconName::Globe),
         Command::Import => Icon::new(IconName::FolderOpen),
         Command::Settings => Icon::new(IconName::Settings),
     };

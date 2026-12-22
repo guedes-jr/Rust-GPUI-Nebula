@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use gpui_kit::BackgroundExecutor;
+use anyhow::Result;
+use gpui_kit::{BackgroundExecutor, Context};
+
+use crate::workspace::Workspace;
 
 /// Quanto esperar entre uma olhada e outra no resultado.
 const POLL: Duration = Duration::from_millis(100);
@@ -30,5 +33,28 @@ pub(crate) async fn unblock<T: Send + 'static>(
             Err(TryRecvError::Disconnected) => return None,
             Err(TryRecvError::Empty) => executor.timer(POLL).await,
         }
+    }
+}
+
+impl Workspace {
+    /// Roda `work` numa thread à parte e entrega o resultado a `done`.
+    pub(crate) fn background<T: Send + 'static>(
+        &mut self,
+        cx: &mut Context<Self>,
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+        done: impl FnOnce(&mut Self, Result<T>, &mut Context<Self>) + 'static,
+    ) {
+        let executor = cx.background_executor().clone();
+        cx.spawn(async move |this, cx| {
+            let result = unblock(executor, work)
+                .await
+                .unwrap_or_else(|| Err(anyhow::anyhow!("erro interno")));
+            this.update(cx, |this, cx| {
+                done(this, result, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 }

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.4"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -41,9 +41,22 @@ nebula-storage = { path = "crates/nebula-storage" }
 nebula-editor = { path = "crates/nebula-editor" }
 nebula-io = { path = "crates/nebula-io" }
 nebula-backup = { path = "crates/nebula-backup" }
+nebula-covers = { path = "crates/nebula-covers" }
+nebula-update = { path = "crates/nebula-update" }
+nebula-sync = { path = "crates/nebula-sync" }
+nebula-ai = { path = "crates/nebula-ai" }
+nebula-diagram = { path = "crates/nebula-diagram" }
 
 # Utilitários
 anyhow = "1"
+# HTTP: o mesmo reqwest (rustls) que o gpui já usa.
+reqwest = { version = "0.12", default-features = false, features = [
+    "blocking",
+    "json",
+    "rustls-tls-native-roots",
+] }
+serde = { version = "1", features = ["derive"] }
+sha2 = "0.11"
 
 [workspace.lints.rust]
 unsafe_code = "deny"

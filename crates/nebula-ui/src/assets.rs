@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
+use nebula_covers::gallery::GALLERY;
 
 pub use gpui_kit::assets::IconName as LucideIcon;
 
@@ -30,6 +31,12 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if let Some((_, bytes)) = EXTRA.iter().find(|(extra, _)| *extra == path) {
             return Ok(Some(Cow::Borrowed(bytes)));
+        }
+        if let Some(name) = path.strip_prefix("covers/thumbs/") {
+            let photo = GALLERY
+                .iter()
+                .find(|photo| name.strip_suffix(".jpg") == Some(photo.slug));
+            return Ok(photo.map(|photo| Cow::Borrowed(photo.thumb)));
         }
         gpui_kit::assets::Assets.load(path)
     }
@@ -61,6 +68,15 @@ mod tests {
             let loaded = Assets.load(&path).unwrap();
             assert!(loaded.is_some_and(|svg| svg.starts_with(b"<svg")), "{path}");
         }
+    }
+
+    #[test]
+    fn gallery_thumbnails_load() {
+        for photo in GALLERY {
+            let path = format!("covers/thumbs/{}.jpg", photo.slug);
+            assert!(Assets.load(&path).unwrap().is_some(), "{path}");
+        }
+        assert!(Assets.load("covers/thumbs/nada.jpg").unwrap().is_none());
     }
 
     #[test]

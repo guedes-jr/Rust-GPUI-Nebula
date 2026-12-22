@@ -751,6 +751,57 @@ async fn icon_and_cover(cx: &mut TestAppContext) {
     );
 }
 
+#[gpui_kit::test]
+async fn picks_a_cover_from_the_gallery(cx: &mut TestAppContext) {
+    use crate::cover_picker::{KeyState, PickerTab};
+
+    let (window, workspace) = open(cx);
+    let runbooks = workspace.read_with(cx, |this, _| this.tree.roots().nth(3).unwrap().id);
+    update(cx, window, &workspace, |this, window, cx| {
+        this.open_page(runbooks, window, cx);
+        this.open_cover_picker(PickerTab::Gallery, cx);
+    });
+    let click = |cx: &mut TestAppContext, id: (&'static str, usize)| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        workspace
+            .read_with(cx, |this, _| this.tree.get(runbooks).unwrap().cover.clone())
+            .unwrap_or_default()
+    };
+    assert_eq!(click(cx, ("cover-gradient", 2)), "gradient:2");
+    let cover = click(cx, ("cover-photo", 0));
+    let id = cover.strip_prefix("asset:").expect("vira um asset");
+    let stored = workspace.read_with(cx, |this, _| std::fs::read(this.assets.path(id)).unwrap());
+    assert_eq!(stored, nebula_covers::gallery::GALLERY[0].image);
+
+    // Sem chave, a aba do Unsplash pede uma; com chave, mostra a busca.
+    for (key, shown) in [
+        (KeyState::Missing, "cover-key"),
+        (KeyState::Ready("chave".into()), "cover-query"),
+    ] {
+        update(cx, window, &workspace, |this, _, cx| {
+            this.covers.key = key;
+            this.open_cover_picker(PickerTab::Unsplash, cx);
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find(shown).visible(), "{shown}");
+        })
+        .unwrap();
+    }
+
+    // Trocar de página fecha o seletor.
+    let home = workspace.read_with(cx, |this, _| this.tree.roots().next().unwrap().id);
+    update(cx, window, &workspace, |this, window, cx| {
+        this.open_page(home, window, cx);
+        assert!(this.covers.open.is_none());
+    });
+}
+
 fn temp_dir(name: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!("nebula-ui-{name}-{}", PageId::new()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1159,4 +1210,306 @@ async fn in_memory_workspaces_have_no_backups(cx: &mut TestAppContext) {
         this.run_backup(true, cx)
     });
     assert!(!workspace.read_with(cx, |this, _| this.backup.running));
+}
+
+/// Muda o texto da página aberta e grava.
+fn write(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    workspace: &Entity<Workspace>,
+    text: &str,
+) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        workspace.update(cx, |this, cx| {
+            let id = this.active_page().unwrap();
+            this.focus_editor(id, window, cx);
+        });
+        window.render_frame(cx);
+        window.input(text, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    saved(cx, workspace);
+}
+
+fn active_text(cx: &mut TestAppContext, workspace: &Entity<Workspace>) -> String {
+    workspace.read_with(cx, |this, cx| {
+        let id = this.active_page().unwrap();
+        this.editors[&id].editor.read(cx).plain_text()
+    })
+}
+
+#[gpui_kit::test]
+async fn the_history_restores_an_earlier_version(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    let original = active_text(cx, &workspace);
+    write(cx, window, &workspace, "novidade ");
+    assert!(active_text(cx, &workspace).contains("novidade"));
+    update(cx, window, &workspace, |this, window, cx| {
+        let id = this.active_page().unwrap();
+        this.open_history(id, window, cx);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("dialog").visible());
+        window.click("restore-version", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(active_text(cx, &workspace), original);
+    // O que estava antes de restaurar também ficou guardado.
+    let reasons: Vec<String> = workspace.read_with(cx, |this, _| {
+        let id = this.active_page().unwrap();
+        let versions = this.store.versions(id).unwrap();
+        versions.into_iter().map(|version| version.reason).collect()
+    });
+    assert_eq!(reasons, ["Antes de restaurar", "Editada"]);
+}
+
+#[gpui_kit::test]
+async fn an_unreadable_page_is_never_overwritten(cx: &mut TestAppContext) {
+    let mut store = Store::open_in_memory().unwrap();
+    let mut tree = PageTree::default();
+    let id = tree.create(None).unwrap();
+    store.save_tree(&tree).unwrap();
+    store.save_content(id, b"estragado", "").unwrap();
+    let (window, workspace) = open_with(cx, store);
+    update(cx, window, &workspace, |this, window, cx| {
+        assert!(this.unreadable.contains_key(&id));
+        this.dirty_content.insert(id);
+        this.show_active(window, cx);
+        this.clean_unused_assets(cx);
+        assert!(this.save_error.is_some());
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("page-unreadable").visible());
+    })
+    .unwrap();
+    saved(cx, &workspace);
+    workspace.read_with(cx, |this, _| {
+        assert_eq!(this.store.load_content(id).unwrap().unwrap(), b"estragado");
+    });
+}
+
+/// Liga uma IA de mentira.
+fn with_ai(
+    cx: &mut TestAppContext,
+    workspace: &Entity<Workspace>,
+    fake: fn(&nebula_ai::Request) -> anyhow::Result<String>,
+) {
+    workspace.update(cx, |this, _| {
+        this.ai.choice = Some(crate::ai::Choice::Key(nebula_ai::Provider::Claude));
+        this.ai.fake = Some(fake);
+    });
+}
+
+#[gpui_kit::test]
+async fn an_ai_answer_only_changes_the_page_when_accepted(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    with_ai(cx, &workspace, |request| {
+        assert!(request.prompt.contains("<texto>"));
+        Ok("```markdown\n## Resumo\n\nCurto.\n```".into())
+    });
+    let before = active_text(cx, &workspace);
+    update(cx, window, &workspace, |this, window, cx| {
+        let id = this.active_page().unwrap();
+        this.open_ai_page(id, window, cx);
+        this.run_ai_task(nebula_ai::Task::Summarize, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(active_text(cx, &workspace), before);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("ai-answer").visible());
+        window.click("ai-below", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let after = active_text(cx, &workspace);
+    assert!(
+        after.starts_with(before.trim_end()) && after.contains("Resumo\nCurto."),
+        "{after}"
+    );
+    workspace.read_with(cx, |this, _| {
+        assert!(this.dialog.is_none());
+        let id = this.active_page().unwrap();
+        assert_eq!(this.store.versions(id).unwrap()[0].reason, "Antes da IA");
+    });
+}
+
+#[gpui_kit::test]
+async fn questions_send_only_the_checked_pages(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    with_ai(cx, &workspace, |request| {
+        assert!(request.prompt.contains("sincronizado"));
+        Ok("Está lá [1].".into())
+    });
+    write(cx, window, &workspace, "sincronizado ");
+    let home = workspace.read_with(cx, |this, _| this.active_page().unwrap());
+    update(cx, window, &workspace, |this, window, cx| {
+        this.open_ai_question(window, cx);
+        this.find_sources("o que está sincronizado?", cx);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("ai-ask", cx);
+        window.render_frame(cx);
+        window.click("ai-cited-0", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    workspace.read_with(cx, |this, _| assert_eq!(this.active_page(), Some(home)));
+}
+
+#[gpui_kit::test]
+async fn organizing_applies_only_what_is_checked(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    with_ai(cx, &workspace, |_| {
+        Ok(r#"{"sugestoes": [
+            {"tipo": "renomear", "pagina": 1, "titulo": "Início novo", "motivo": "a"},
+            {"tipo": "renomear", "pagina": 2, "titulo": "Não quero", "motivo": "b"},
+            {"tipo": "ligar", "pagina": 1, "para": 2, "motivo": "c"}
+        ]}"#
+        .into())
+    });
+    update(cx, window, &workspace, |this, window, cx| {
+        this.open_ai_organizer(window, cx);
+        this.analyze_pages(cx);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("ai-suggestion", 1usize), cx);
+        window.render_frame(cx);
+        window.click("ai-apply", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let tree = saved(cx, &workspace);
+    assert_eq!(tree.all()[0].title, "Início novo");
+    assert_ne!(tree.all()[1].title, "Não quero");
+    workspace.read_with(cx, |this, _| {
+        let links = this.store.backlinks(tree.all()[1].id).unwrap();
+        assert!(links.contains(&tree.all()[0].id));
+    });
+}
+
+/// Um Drive na memória, para dois workspaces.
+#[derive(Default)]
+struct FakeDrive(Vec<(nebula_sync::RemoteFile, Vec<u8>)>, usize);
+
+impl nebula_sync::Remote for FakeDrive {
+    fn list(&mut self) -> anyhow::Result<Vec<nebula_sync::RemoteFile>> {
+        Ok(self.0.iter().map(|(file, _)| file.clone()).collect())
+    }
+    fn download(&mut self, id: &str) -> anyhow::Result<Vec<u8>> {
+        Ok(self
+            .0
+            .iter()
+            .find(|(file, _)| file.id == id)
+            .unwrap()
+            .1
+            .clone())
+    }
+    fn save(
+        &mut self,
+        id: Option<&str>,
+        name: &str,
+        bytes: &[u8],
+    ) -> anyhow::Result<nebula_sync::RemoteFile> {
+        self.1 += 1;
+        let file = nebula_sync::RemoteFile {
+            id: id.unwrap_or(name).into(),
+            name: name.into(),
+            checksum: self.1.to_string(),
+        };
+        self.0.retain(|(other, _)| other.id != file.id);
+        self.0.push((file.clone(), bytes.to_vec()));
+        Ok(file)
+    }
+}
+
+fn sync(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    workspace: &Entity<Workspace>,
+    drive: &mut FakeDrive,
+) {
+    update(cx, window, workspace, |this, window, cx| {
+        let pulled = nebula_sync::pull(drive, &this.store.sync_records().unwrap()).unwrap();
+        let uploads = this.merge_remote(pulled, window, cx).unwrap();
+        let (sent, error) = nebula_sync::push(drive, uploads);
+        assert!(error.is_none());
+        nebula_sync::finish(&mut this.store, &sent).unwrap();
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn two_devices_share_pages_even_while_open(cx: &mut TestAppContext) {
+    let mut drive = FakeDrive::default();
+    let (window_a, a) = open(cx);
+    write(cx, window_a, &a, "do primeiro ");
+    sync(cx, window_a, &a, &mut drive);
+
+    // O segundo começa com páginas de exemplo próprias, que dão lugar às da conta.
+    let (window_b, b) = open(cx);
+    sync(cx, window_b, &b, &mut drive);
+    let tree = a.read_with(cx, |this, _| this.tree.clone());
+    b.read_with(cx, |this, _| {
+        let ids =
+            |tree: &PageTree| -> HashSet<PageId> { tree.all().iter().map(|p| p.id).collect() };
+        assert_eq!(ids(&this.tree), ids(&tree));
+    });
+    let home = tree.roots().next().unwrap().id;
+    update(cx, window_b, &b, |this, window, cx| {
+        this.open_page(home, window, cx)
+    });
+    write(cx, window_b, &b, "do segundo ");
+    write(cx, window_a, &a, "mais um ");
+    sync(cx, window_b, &b, &mut drive);
+    sync(cx, window_a, &a, &mut drive);
+    sync(cx, window_b, &b, &mut drive);
+    let (text_a, text_b) = (active_text(cx, &a), active_text(cx, &b));
+    assert_eq!(text_a, text_b);
+    for part in ["do primeiro", "do segundo", "mais um"] {
+        assert!(text_a.contains(part), "{part}: {text_a}");
+    }
+
+    // Excluída num, some no outro, mesmo aberta.
+    update(cx, window_a, &a, |this, window, cx| {
+        this.delete_page(home, window, cx)
+    });
+    sync(cx, window_a, &a, &mut drive);
+    sync(cx, window_b, &b, &mut drive);
+    b.read_with(cx, |this, _| {
+        assert!(this.tree.get(home).is_none());
+        assert_ne!(this.active_page(), Some(home));
+    });
+}
+
+#[gpui_kit::test]
+async fn the_docs_open_from_the_sidebar_and_go_back(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-docs", cx);
+        window.render_frame(cx);
+        window.click("doc-novidades", cx);
+        window.render_frame(cx);
+        assert!(window.find("docs").visible());
+    })
+    .unwrap();
+    update(cx, window, &workspace, |this, window, cx| {
+        assert_eq!(this.route(), Some(Route::Docs("novidades")));
+        // A sessão guardada volta no mesmo guia.
+        let tabs = Tabs::decode(&this.tabs.encode(), &this.tree).unwrap();
+        assert_eq!(tabs.route(), Some(Route::Docs("novidades")));
+        this.go_back(&GoBack, window, cx);
+        assert_eq!(this.route(), Some(Route::Docs(crate::docs::HOME)));
+    });
 }

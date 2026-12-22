@@ -1,0 +1,44 @@
+# Conectar uma IA
+
+Use o programa de IA que você já tem, ou uma chave de API. O Nebula só envia texto quando você pede, e mostra antes o que vai e para onde.
+
+## Com um programa instalado
+
+1. Instale um deles e entre na sua conta, pelo terminal:
+
+| Programa | Instalar | Entrar |
+|---|---|---|
+| Claude Code | `curl -fsSL https://claude.ai/install.sh \| bash` | `claude` |
+| Codex | `npm install -g @openai/codex` | `codex` |
+| Antigravity (Gemini) | `curl -fsSL https://antigravity.google/cli/install.sh \| bash` | `agy login` |
+| Gemini CLI | `npm install -g @google/gemini-cli` | `gemini` |
+
+2. Feche e abra o Nebula, para ele encontrar o programa.
+3. Em [Configurações → Conexões](settings:conexoes), clique no nome do programa.
+4. Se aparecer **Conta do Claude Code**, escolha qual conta usar.
+5. Clique em **Salvar e testar**. Deve aparecer "Funcionando".
+
+> O Claude Code não funciona no plano gratuito do Claude. O Gemini CLI hoje é para contas do Gemini Code Assist Standard ou Enterprise; nas pessoais, use o Antigravity.
+
+## Com uma chave de API
+
+O uso é cobrado à parte pelo serviço.
+
+1. Em [Conexões](settings:conexoes), clique em **Chave de API** no serviço que quiser.
+2. Clique em **Criar uma chave** e copie a chave no site.
+3. Cole no Nebula e clique em **Conectar**.
+
+A chave é conferida e fica no chaveiro do sistema, nunca nos seus backups.
+
+## Usar
+
+| Para | Faça |
+|---|---|
+| Melhorar, resumir ou traduzir um trecho | Selecione o texto → **IA** |
+| Escrever do zero | Digite `/ia` |
+| Pedir algo sobre a página toda | Botão direito na página → **Pedir à IA…** |
+| Entender um código | **IA** no topo do bloco de código |
+| Perguntar às suas páginas | `⌘K` → "IA: perguntar às páginas" |
+| Arrumar títulos e pastas | `⌘K` → "IA: organizar as páginas" |
+
+Nada muda até você aceitar. No texto, a versão anterior fica no [histórico](docs:backup).

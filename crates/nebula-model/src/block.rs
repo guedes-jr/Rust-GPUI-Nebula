@@ -92,10 +92,12 @@ pub enum BlockKind {
     Toggle,
     /// Tabela de texto; a primeira linha é o cabeçalho.
     Table,
+    /// Sumário: os títulos da página, montados na hora de mostrar.
+    Toc,
 }
 
 impl BlockKind {
-    pub const ALL: [BlockKind; 15] = [
+    pub const ALL: [BlockKind; 16] = [
         BlockKind::Paragraph,
         BlockKind::Heading1,
         BlockKind::Heading2,
@@ -111,6 +113,7 @@ impl BlockKind {
         BlockKind::File,
         BlockKind::Toggle,
         BlockKind::Table,
+        BlockKind::Toc,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -130,6 +133,7 @@ impl BlockKind {
             BlockKind::File => "file",
             BlockKind::Toggle => "toggle",
             BlockKind::Table => "table",
+            BlockKind::Toc => "toc",
         }
     }
 
@@ -160,7 +164,7 @@ impl BlockKind {
     pub fn has_text(self) -> bool {
         !matches!(
             self,
-            BlockKind::Divider | BlockKind::File | BlockKind::Table
+            BlockKind::Divider | BlockKind::File | BlockKind::Table | BlockKind::Toc
         )
     }
 
@@ -209,6 +213,8 @@ pub struct Block {
     pub filename: String,
     /// Imagem: alinhamento quando mais estreita que a coluna.
     pub align: Align,
+    /// Destaque: dica, aviso…
+    pub tone: Tone,
     /// Tabela: o texto de cada célula, linha a linha (a primeira é o cabeçalho).
     pub cells: Vec<Vec<String>>,
     /// A coluna onde o bloco está, se estiver num grupo de colunas.
@@ -301,6 +307,64 @@ impl Align {
     }
 }
 
+/// Tipo de um destaque.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Tone {
+    #[default]
+    Note,
+    Info,
+    Tip,
+    Warning,
+    Danger,
+}
+
+impl Tone {
+    pub const ALL: [Tone; 5] = [
+        Tone::Note,
+        Tone::Info,
+        Tone::Tip,
+        Tone::Warning,
+        Tone::Danger,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Tone::Note => "note",
+            Tone::Info => "info",
+            Tone::Tip => "tip",
+            Tone::Warning => "warning",
+            Tone::Danger => "danger",
+        }
+    }
+
+    pub fn parse(text: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|tone| tone.as_str() == text)
+            .unwrap_or_default()
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tone::Note => "Destaque",
+            Tone::Info => "Informação",
+            Tone::Tip => "Dica",
+            Tone::Warning => "Aviso",
+            Tone::Danger => "Perigo",
+        }
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Tone::Note => "💡",
+            Tone::Info => "ℹ️",
+            Tone::Tip => "✅",
+            Tone::Warning => "⚠️",
+            Tone::Danger => "🚫",
+        }
+    }
+}
+
 /// Um arquivo da biblioteca, para criar blocos de imagem ou anexo.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AssetInfo {
@@ -349,6 +413,15 @@ pub struct PageDoc {
     undo: UndoManager,
     /// A próxima edição abre um passo novo de desfazer.
     new_undo_step: bool,
+}
+
+/// O que [`PageDoc::merge`] encontrou.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Merged {
+    /// A outra cópia tinha edições que faltavam aqui.
+    pub changed: bool,
+    /// Esta cópia tem edições que faltam na outra.
+    pub ahead: bool,
 }
 
 impl fmt::Debug for PageDoc {
@@ -517,6 +590,9 @@ impl PageDoc {
             if !parsed.lang.is_empty() {
                 map.insert("lang", parsed.lang.as_str())?;
             }
+            if parsed.tone != Tone::Note {
+                map.insert("tone", parsed.tone.as_str())?;
+            }
             if !parsed.filename.is_empty() {
                 map.insert("filename", parsed.filename.as_str())?;
             }
@@ -582,6 +658,52 @@ impl PageDoc {
         self.doc
             .export(ExportMode::Snapshot)
             .expect("exportar um snapshot não falha")
+    }
+
+    // Versões e junção
+
+    /// A versão atual do documento, para voltar a ela com
+    /// [`PageDoc::restore_version`]. São poucos bytes: o histórico inteiro já
+    /// está no snapshot.
+    pub fn version(&self) -> Vec<u8> {
+        self.doc.commit();
+        self.doc.state_frontiers().encode()
+    }
+
+    /// O documento como era em `version`, para mostrar.
+    pub fn at_version(&self, version: &[u8]) -> DocResult<PageDoc> {
+        self.doc.commit();
+        let frontiers = loro::Frontiers::decode(version)?;
+        Ok(Self::wrap(self.doc.fork_at(&frontiers)?))
+    }
+
+    /// Volta o conteúdo ao que era em `version`. É uma edição como as outras:
+    /// dá para desfazer, e o que veio depois continua no histórico.
+    pub fn restore_version(&mut self, version: &[u8]) -> DocResult<()> {
+        let frontiers = loro::Frontiers::decode(version)?;
+        self.checkpoint();
+        self.doc.revert_to(&frontiers)?;
+        self.commit();
+        self.checkpoint();
+        Ok(())
+    }
+
+    /// Junta as edições de outra cópia desta página (outro dispositivo). As
+    /// edições dos dois lados ficam.
+    pub fn merge(&mut self, snapshot: &[u8]) -> DocResult<Merged> {
+        self.doc.commit();
+        let before = self.doc.oplog_vv();
+        let other = LoroDoc::from_snapshot(snapshot)
+            .map_err(|error| DocError::Corrupt(error.to_string()))?;
+        let theirs = other.oplog_vv();
+        self.doc
+            .import(snapshot)
+            .map_err(|error| DocError::Corrupt(error.to_string()))?;
+        let after = self.doc.oplog_vv();
+        Ok(Merged {
+            changed: after != before,
+            ahead: after != theirs,
+        })
     }
 
     fn list(&self) -> LoroMovableList {
@@ -661,6 +783,7 @@ impl PageDoc {
             ),
             filename: string("filename").unwrap_or_default(),
             align: Align::parse(&string("align").unwrap_or_default()),
+            tone: Tone::parse(&string("tone").unwrap_or_default()),
             cells: match map.get("rows") {
                 Some(ValueOrContainer::Container(Container::MovableList(rows))) => {
                     Self::read_cells(&rows)

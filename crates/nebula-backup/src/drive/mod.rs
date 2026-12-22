@@ -1,6 +1,7 @@
-//! Envio dos backups ao Google Drive da pessoa, depois que ela autoriza.
+//! O Google Drive da pessoa, depois que ela entra com a conta: envio dos
+//! backups e as operações que a sincronização e o compartilhamento usam.
 //!
-//! No Drive fica uma pasta "Nebula Backups" com os últimos backups do
+//! No Drive fica uma pasta "Nebula" com os últimos backups do
 //! workspace (os mesmos arquivos da pasta local) e uma subpasta `assets/` com
 //! as imagens e anexos. Os assets têm o hash do conteúdo no nome e nunca
 //! mudam: só os que ainda não estão lá são enviados, e nenhum é apagado (um
@@ -31,8 +32,9 @@ const UPLOAD_API: &str = "https://www.googleapis.com/upload/drive/v3";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 
 /// A pasta dos backups no Drive.
-pub const ROOT_FOLDER: &str = "Nebula Backups";
-const ASSETS_FOLDER: &str = "assets";
+pub const ROOT_FOLDER: &str = "Nebula";
+/// As imagens e anexos, dentro de [`ROOT_FOLDER`].
+pub const ASSETS_FOLDER: &str = "assets";
 
 /// A autorização foi revogada ou expirou: é preciso conectar de novo.
 #[derive(Debug)]
@@ -87,7 +89,12 @@ pub(crate) fn google_error(response: Response) -> Result<Response> {
 pub struct DriveFile {
     pub id: String,
     pub name: String,
+    /// MD5 do conteúdo (documentos do Google não têm).
+    #[serde(default, rename = "md5Checksum")]
+    pub checksum: Option<String>,
 }
+
+const FILE_FIELDS: &str = "id,name,md5Checksum";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +110,8 @@ pub struct Drive {
     client: OAuthClient,
     refresh_token: String,
     access: Option<AccessToken>,
+    api: String,
+    upload_api: String,
 }
 
 impl Drive {
@@ -112,7 +121,139 @@ impl Drive {
             client,
             refresh_token,
             access: None,
+            api: API.into(),
+            upload_api: UPLOAD_API.into(),
         })
+    }
+
+    /// Um Drive de mentira em `base`, já autorizado, para testes.
+    #[doc(hidden)]
+    pub fn for_tests(base: &str) -> Self {
+        Self {
+            http: http_client().expect("cliente HTTP"),
+            client: OAuthClient {
+                id: String::new(),
+                secret: String::new(),
+            },
+            refresh_token: String::new(),
+            access: Some(AccessToken {
+                token: "teste".into(),
+                expires_at: Instant::now() + Duration::from_secs(3600),
+            }),
+            api: format!("{base}/drive/v3"),
+            upload_api: format!("{base}/upload/drive/v3"),
+        }
+    }
+
+    /// O conteúdo de um arquivo.
+    pub fn download(&mut self, id: &str) -> Result<Vec<u8>> {
+        let token = self.bearer()?;
+        let response = self
+            .http
+            .get(format!("{}/files/{id}", self.api))
+            .query(&[("alt", "media")])
+            .bearer_auth(token)
+            .send()?;
+        Ok(google_error(response)?.bytes()?.to_vec())
+    }
+
+    /// Cria um arquivo com `bytes`. Com `convert_to`, o Drive converte para um
+    /// formato dele (como um documento do Google).
+    pub fn create(
+        &mut self,
+        folder: &str,
+        name: &str,
+        bytes: &[u8],
+        mime: &str,
+        convert_to: Option<&str>,
+    ) -> Result<DriveFile> {
+        let mut metadata = json!({ "name": name, "parents": [folder] });
+        if let Some(convert_to) = convert_to {
+            metadata["mimeType"] = json!(convert_to);
+        }
+        let session = self.open_upload(&metadata, mime, bytes.len() as u64)?;
+        let token = self.bearer()?;
+        let response = self
+            .http
+            .put(session)
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, mime)
+            .body(bytes.to_vec())
+            .send()
+            .with_context(|| format!("enviando {name}"))?;
+        Ok(google_error(response)?.json()?)
+    }
+
+    /// Troca o conteúdo de um arquivo que já existe.
+    pub fn replace(&mut self, id: &str, bytes: &[u8], mime: &str) -> Result<DriveFile> {
+        let token = self.bearer()?;
+        let response = self
+            .http
+            .patch(format!("{}/files/{id}", self.upload_api))
+            .query(&[("uploadType", "media"), ("fields", FILE_FIELDS)])
+            .bearer_auth(token)
+            .header(reqwest::header::CONTENT_TYPE, mime)
+            .body(bytes.to_vec())
+            .send()?;
+        Ok(google_error(response)?.json()?)
+    }
+
+    /// Dá acesso de leitura a `email`, ou a quem tem o link (`None`).
+    pub fn allow_reading(&mut self, id: &str, email: Option<&str>) -> Result<()> {
+        let token = self.bearer()?;
+        let permission = match email {
+            Some(email) => json!({ "role": "reader", "type": "user", "emailAddress": email }),
+            None => json!({ "role": "reader", "type": "anyone" }),
+        };
+        let response = self
+            .http
+            .post(format!("{}/files/{id}/permissions", self.api))
+            .bearer_auth(token)
+            .json(&permission)
+            .send()?;
+        google_error(response)?;
+        Ok(())
+    }
+
+    /// O endereço para abrir o arquivo no navegador.
+    pub fn web_link(&mut self, id: &str) -> Result<String> {
+        let token = self.bearer()?;
+        let response = self
+            .http
+            .get(format!("{}/files/{id}", self.api))
+            .query(&[("fields", "webViewLink")])
+            .bearer_auth(token)
+            .send()?;
+        let file: serde_json::Value = google_error(response)?.json()?;
+        file["webViewLink"]
+            .as_str()
+            .map(str::to_string)
+            .context("o Google não devolveu o link")
+    }
+
+    /// Abre um envio retomável e devolve o endereço dele.
+    fn open_upload(
+        &mut self,
+        metadata: &serde_json::Value,
+        mime: &str,
+        size: u64,
+    ) -> Result<String> {
+        let token = self.bearer()?;
+        let response = self
+            .http
+            .post(format!("{}/files", self.upload_api))
+            .query(&[("uploadType", "resumable"), ("fields", FILE_FIELDS)])
+            .bearer_auth(token)
+            .header("X-Upload-Content-Type", mime)
+            .header("X-Upload-Content-Length", size)
+            .json(metadata)
+            .send()?;
+        Ok(google_error(response)?
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|value| value.to_str().ok())
+            .context("o Google Drive não abriu o envio")?
+            .to_string())
     }
 
     /// Um token de acesso válido, renovado quando falta menos de um minuto.
@@ -137,7 +278,7 @@ impl Drive {
         let token = self.bearer()?;
         let response = self
             .http
-            .get(format!("{API}/about"))
+            .get(format!("{}/about", self.api))
             .query(&[("fields", "user(emailAddress)")])
             .bearer_auth(token)
             .send()?;
@@ -167,7 +308,7 @@ impl Drive {
         }
         let response = self
             .http
-            .post(format!("{API}/files"))
+            .post(format!("{}/files", self.api))
             .query(&[("fields", "id,name")])
             .bearer_auth(token)
             .json(&metadata)
@@ -190,11 +331,13 @@ impl Drive {
             let token = self.bearer()?;
             let mut request = self
                 .http
-                .get(format!("{API}/files"))
+                .get(format!("{}/files", self.api))
                 .bearer_auth(token)
                 .query(&[
                     ("q", query),
-                    ("fields", "nextPageToken,files(id,name)"),
+                    ("fields", "nextPageToken,files(id,name,md5Checksum)"),
+                    // Se dois dispositivos criaram a mesma pasta, vale a mais antiga.
+                    ("orderBy", "createdTime"),
                     ("pageSize", "1000"),
                     ("spaces", "drive"),
                 ]);
@@ -222,22 +365,9 @@ impl Drive {
         let size = fs::metadata(path)
             .with_context(|| format!("lendo {}", path.display()))?
             .len();
+        let session =
+            self.open_upload(&json!({ "name": name, "parents": [folder] }), mime, size)?;
         let token = self.bearer()?;
-        let response = self
-            .http
-            .post(format!("{UPLOAD_API}/files"))
-            .query(&[("uploadType", "resumable"), ("fields", "id,name")])
-            .bearer_auth(&token)
-            .header("X-Upload-Content-Type", mime)
-            .header("X-Upload-Content-Length", size)
-            .json(&json!({ "name": name, "parents": [folder] }))
-            .send()?;
-        let session = google_error(response)?
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .context("o Google Drive não abriu o envio")?
-            .to_string();
         let file = fs::File::open(path).with_context(|| format!("abrindo {}", path.display()))?;
         let response = self
             .http
@@ -254,7 +384,7 @@ impl Drive {
         let token = self.bearer()?;
         let response = self
             .http
-            .delete(format!("{API}/files/{id}"))
+            .delete(format!("{}/files/{id}", self.api))
             .bearer_auth(token)
             .send()?;
         google_error(response)?;
@@ -352,6 +482,7 @@ mod tests {
         DriveFile {
             id: format!("id-{name}"),
             name: name.into(),
+            checksum: None,
         }
     }
 

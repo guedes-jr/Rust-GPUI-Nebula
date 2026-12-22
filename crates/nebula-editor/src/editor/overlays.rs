@@ -85,6 +85,7 @@ impl PageEditor {
                 .w(px(300.))
                 .max_h(px(330.))
                 .overflow_y_scroll()
+                .track_scroll(&self.slash_scroll)
                 .p_1()
                 .gap_0p5()
                 .rounded_lg()
@@ -215,6 +216,12 @@ impl PageEditor {
                         .into_any_element(),
                     active(&|m| m.link.is_some()),
                     |this, window, cx| this.edit_link(window, cx),
+                ))
+                .child(button(
+                    "ai",
+                    h_flex().gap_1().child("✨").child("IA").into_any_element(),
+                    false,
+                    |this, _, cx| this.ask_ai_about_selection(cx),
                 ))
                 .into_any_element(),
         };

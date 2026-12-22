@@ -11,6 +11,7 @@ gpui-kit.workspace = true
 nebula-model.workspace = true
 nebula-storage.workspace = true
 nebula-theme.workspace = true
+nebula-diagram.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

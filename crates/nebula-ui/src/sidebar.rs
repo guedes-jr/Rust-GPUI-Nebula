@@ -158,6 +158,18 @@ impl Workspace {
                         })),
                     )
                     .child(
+                        action_row(
+                            "open-docs",
+                            IconName::BookOpen,
+                            "Docs",
+                            None,
+                            matches!(self.route(), Some(Route::Docs(_))),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.navigate(Route::Docs(crate::docs::HOME), window, cx)
+                        })),
+                    )
+                    .child(
                         div()
                             .px_2()
                             .pt_1()
@@ -401,6 +413,16 @@ impl Workspace {
                         IconName::Star
                     }),
                 )
+                .separator()
+                .item(action("Pedir à IA…", |ws, id, window, cx| {
+                    ws.open_ai_page(id, window, cx)
+                }))
+                .item(action("Histórico", |ws, id, window, cx| {
+                    ws.open_history(id, window, cx)
+                }))
+                .item(action("Compartilhar…", |ws, id, window, cx| {
+                    ws.open_share(id, window, cx)
+                }))
                 .separator()
                 .item(action("Copiar como Markdown", |ws, id, _, cx| {
                     ws.copy_page_markdown(id, cx)

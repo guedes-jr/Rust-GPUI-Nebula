@@ -138,6 +138,7 @@ impl PageEditor {
                 None => self.slash = None,
             },
             _ => {
+                self.slash_scroll = gpui_kit::ScrollHandle::new();
                 self.slash = slash::opened_at(old, new, cursor).map(|start| SlashMenu {
                     block: id,
                     start,
@@ -159,13 +160,15 @@ impl PageEditor {
             let len = menu.items.len() as isize;
             if len > 0 {
                 menu.selected = (menu.selected as isize + delta).rem_euclid(len) as usize;
+                // O item 0 da lista é o rótulo dela.
+                self.slash_scroll.scroll_to_item(menu.selected + 1);
                 cx.notify();
             }
         }
     }
 
     /// Aplica o item `index` do slash menu: tira `/consulta` do texto e muda o
-    /// tipo do bloco (a divisória entra como bloco novo).
+    /// tipo do bloco (divisória e sumário entram como bloco novo).
     pub(super) fn apply_slash(
         &mut self,
         index: usize,
@@ -225,19 +228,36 @@ impl PageEditor {
             return;
         }
 
+        if item.extra == slash::Extra::Ai {
+            self.doc.set_text(id, &text).ok();
+            self.sync(window, cx);
+            self.changed(cx);
+            cx.emit(EditorEvent::AskAi(AiTarget::insert_at(id)));
+            return;
+        }
+
         self.doc.checkpoint();
         let mut focus = (id, menu.start);
         let result = self.doc.set_text(id, &text).and_then(|()| {
-            if item.kind == BlockKind::Divider {
+            if matches!(item.kind, BlockKind::Divider | BlockKind::Toc) {
                 let after = if text.trim().is_empty() {
-                    self.doc.set_kind(id, BlockKind::Divider)?;
+                    self.doc.set_kind(id, item.kind)?;
                     id
                 } else {
-                    self.doc.insert_after(id, BlockKind::Divider, "")?
+                    self.doc.insert_after(id, item.kind, "")?
                 };
                 focus = (self.doc.insert_after(after, BlockKind::Paragraph, "")?, 0);
                 Ok(())
             } else {
+                if let slash::Extra::Tone(tone) = item.extra {
+                    self.doc.set_tone(id, tone)?;
+                }
+                if let slash::Extra::Diagram(example) = item.extra {
+                    self.doc.set_lang(id, nebula_diagram::LANGUAGE)?;
+                    if text.trim().is_empty() {
+                        self.doc.set_text(id, example)?;
+                    }
+                }
                 self.doc.set_kind(id, item.kind)
             }
         });

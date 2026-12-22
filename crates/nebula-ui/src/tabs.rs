@@ -11,13 +11,15 @@ pub(crate) enum Route {
     Page(PageId),
     Trash,
     Settings,
+    /// Um guia de [`crate::docs`], pelo slug.
+    Docs(&'static str),
 }
 
 impl Route {
     /// A rota existe e está visível em `tree`.
     pub(crate) fn is_valid(self, tree: &PageTree) -> bool {
         match self {
-            Route::Trash | Route::Settings => true,
+            Route::Trash | Route::Settings | Route::Docs(_) => true,
             Route::Page(id) => tree.get(id).is_some() && !tree.is_hidden(id),
         }
     }
@@ -27,6 +29,7 @@ impl Route {
             Route::Page(id) => format!("page:{id}"),
             Route::Trash => "trash".into(),
             Route::Settings => "settings".into(),
+            Route::Docs(slug) => format!("docs:{slug}"),
         }
     }
 
@@ -35,6 +38,9 @@ impl Route {
             "trash" => Some(Route::Trash),
             "settings" => Some(Route::Settings),
             _ => {
+                if let Some(slug) = text.strip_prefix("docs:") {
+                    return crate::docs::find(slug).map(|doc| Route::Docs(doc.slug));
+                }
                 let id = text.strip_prefix("page:")?;
                 Uuid::parse_str(id)
                     .ok()

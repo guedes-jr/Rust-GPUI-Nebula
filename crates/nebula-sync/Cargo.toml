@@ -1,0 +1,18 @@
+[package]
+name = "nebula-sync"
+description = "Sincronização das páginas entre dispositivos pelo Google Drive, sem dependência de interface."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+nebula-model.workspace = true
+nebula-storage.workspace = true
+nebula-backup.workspace = true
+anyhow.workspace = true
+serde.workspace = true
+serde_json = "1"
+
+[lints]
+workspace = true

@@ -8,6 +8,8 @@ publish.workspace = true
 
 [dependencies]
 nebula-model.workspace = true
+nebula-diagram.workspace = true
+base64 = "0.22"
 nebula-storage.workspace = true
 anyhow.workspace = true
 

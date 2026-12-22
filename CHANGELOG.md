@@ -1,0 +1,60 @@
+# Novidades
+
+## 0.1.4 — 22/12/2026
+
+**Novo**
+- Área **Docs**, com guias passo a passo e estas novidades
+- IA: melhorar, resumir e traduzir textos, escrever com `/ia`, perguntar às páginas e organizá-las. Funciona com Claude Code, Codex, Gemini ou chave de API
+- Conta Google: sincronizar as páginas entre computadores e compartilhar cópias de leitura. O login ainda não vem ligado nos instaladores desta versão
+- Histórico de versões de cada página
+- Restaurar backups pelo próprio app
+- Diagramas Mermaid, com modelos de fluxograma, sequência, banco de dados, classes, estados, cronograma e mapa mental
+- Sumário da página, com links para os títulos
+- Destaques de informação, dica, aviso e perigo
+- Progresso nos checklists
+- Atualização automática
+- Galeria de capas e busca no Unsplash
+
+**Melhorado**
+- Configurações divididas em partes
+- O ícone da página fica sobre a capa, com o título logo abaixo
+
+**Corrigido**
+- Se o arquivo das páginas não abre, o app mostra o que fazer em vez de começar vazio
+- Uma página que não pôde ser lida não é mais gravada por cima
+
+## 0.1.3 — 21/12/2026
+
+**Novo**
+- Backup automático diário, com envio opcional ao Google Drive
+- Aviso quando uma página fica grande demais, com a opção de continuar em outra
+- Busca por `"frase exata"` e com `-palavra` para excluir
+
+**Melhorado**
+- Abrir um resultado da busca leva direto ao trecho encontrado
+
+## 0.1.2 — 20/12/2026
+
+**Novo**
+- Blocos lado a lado, em colunas
+
+**Melhorado**
+- Blocos de código mostram até 50 linhas antes de recolher
+
+## 0.1.1 — 19/12/2026
+
+**Novo**
+- App para Macs com Intel e com Apple Silicon
+
+**Melhorado**
+- A página inicial mostra os atalhos do Linux quando o app roda nele
+
+## 0.1.0 — 19/12/2026
+
+Primeira versão.
+
+- Páginas em árvore, com favoritos, lixeira e abas
+- Editor de blocos com títulos, listas, tarefas, tabelas, imagens e anexos
+- Blocos de código com cores e detecção da linguagem
+- Busca em todo o conteúdo e links entre páginas
+- Importar do Notion e de Markdown; exportar em Markdown, HTML e PDF

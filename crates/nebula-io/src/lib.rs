@@ -9,5 +9,7 @@ pub mod html;
 pub mod import;
 pub mod names;
 
-pub use export::{ExportPage, Exported, Format, export, export_print, page_as_markdown};
+pub use export::{
+    ExportPage, Exported, Format, export, export_print, page_as_markdown, share_html,
+};
 pub use import::{Imported, ImportedPage, import};

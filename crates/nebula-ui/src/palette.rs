@@ -26,12 +26,20 @@ pub(crate) enum Command {
     ExportHtml,
     ExportPdf,
     CopyMarkdown,
+    History,
+    Share,
+    AiPage,
+    AiAsk,
+    AiOrganize,
+    SyncNow,
     Import,
     Settings,
+    Docs,
+    WhatsNew,
 }
 
 impl Command {
-    pub(crate) const ALL: [Command; 13] = [
+    pub(crate) const ALL: [Command; 21] = [
         Command::NewPage,
         Command::NewTab,
         Command::CloseTab,
@@ -43,8 +51,16 @@ impl Command {
         Command::ExportHtml,
         Command::ExportPdf,
         Command::CopyMarkdown,
+        Command::History,
+        Command::Share,
+        Command::AiPage,
+        Command::AiAsk,
+        Command::AiOrganize,
+        Command::SyncNow,
         Command::Import,
         Command::Settings,
+        Command::Docs,
+        Command::WhatsNew,
     ];
 
     pub(crate) fn label(self) -> &'static str {
@@ -60,8 +76,16 @@ impl Command {
             Command::ExportHtml => "Exportar página como HTML…",
             Command::ExportPdf => "Exportar página como PDF…",
             Command::CopyMarkdown => "Copiar página como Markdown",
+            Command::History => "Histórico da página",
+            Command::Share => "Compartilhar página…",
+            Command::AiPage => "IA: pedir algo sobre esta página",
+            Command::AiAsk => "IA: perguntar às páginas",
+            Command::AiOrganize => "IA: organizar as páginas",
+            Command::SyncNow => "Sincronizar agora",
             Command::Import => "Importar Markdown ou export do Notion…",
             Command::Settings => "Configurações",
+            Command::Docs => "Docs: guias passo a passo",
+            Command::WhatsNew => "Novidades de cada versão",
         }
     }
 
@@ -79,7 +103,15 @@ impl Command {
             Command::ExportHtml => "salvar site web arquivo",
             Command::ExportPdf => "imprimir salvar arquivo",
             Command::CopyMarkdown => "clipboard area de transferencia md",
+            Command::History => "versoes anteriores restaurar voltar",
+            Command::Share => "enviar google drive link email",
+            Command::AiPage => "resumir melhorar traduzir claude codex gemini",
+            Command::AiAsk => "pergunta busca claude codex gemini",
+            Command::AiOrganize => "titulos hierarquia duplicadas claude codex gemini",
+            Command::SyncNow => "google drive dispositivos nuvem",
             Command::Import => "abrir arquivo pasta notion md",
+            Command::Docs => "ajuda wiki manual tutorial como configurar",
+            Command::WhatsNew => "changelog mudancas",
             Command::Settings => "preferencias opcoes fonte largura tamanho atalhos",
         }
     }
@@ -128,7 +160,15 @@ impl Command {
             | Command::ExportHtml
             | Command::ExportPdf
             | Command::CopyMarkdown
+            | Command::History
+            | Command::Share
+            | Command::AiPage
+            | Command::AiAsk
+            | Command::AiOrganize
+            | Command::SyncNow
             | Command::Import
+            | Command::Docs
+            | Command::WhatsNew
             | Command::Settings => "",
             Command::ToggleSidebar => {
                 if mac {

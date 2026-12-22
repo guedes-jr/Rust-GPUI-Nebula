@@ -222,6 +222,17 @@ impl PageEditor {
             })
             .child(div().flex_1())
             .child(
+                button("code-ai")
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.ask_ai_about_code(id, cx);
+                        }),
+                    )
+                    .child("✨ IA"),
+            )
+            .child(
                 button("code-wrap")
                     .when(block.wrap, |this| this.text_color(color(TEXT_PRIMARY)))
                     .on_mouse_down(

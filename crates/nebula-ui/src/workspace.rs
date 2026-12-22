@@ -67,6 +67,10 @@ const TABS_SETTING: &str = "session.tabs";
 /// O editor de uma página aberta e a inscrição nos eventos dele.
 pub(crate) struct OpenEditor {
     pub(crate) editor: Entity<PageEditor>,
+    /// A versão do que está gravado, para o histórico.
+    pub(crate) saved_version: Vec<u8>,
+    /// Quando o histórico guardou uma versão pela última vez nesta sessão.
+    pub(crate) recorded_at: Option<i64>,
     _subscription: Subscription,
 }
 
@@ -88,6 +92,9 @@ pub struct Workspace {
     pub(crate) recent: Vec<PageId>,
     /// Editores das páginas já abertas nesta sessão.
     pub(crate) editors: HashMap<PageId, OpenEditor>,
+    /// Páginas cujo conteúdo não deu para ler. Não têm editor, para uma
+    /// edição não gravar por cima do que ainda pode ser recuperado.
+    pub(crate) unreadable: HashMap<PageId, SharedString>,
     /// Páginas com conteúdo ainda não gravado.
     pub(crate) dirty_content: HashSet<PageId>,
     /// Tamanho das páginas abertas, para o aviso de página grande.
@@ -103,10 +110,30 @@ pub struct Workspace {
     pub(crate) settings: crate::settings::Settings,
     /// Backups automáticos e o Google Drive.
     pub(crate) backup: crate::backup::BackupState,
+    /// O seletor de capa e as fotos do Unsplash.
+    pub(crate) covers: crate::cover_picker::CoverState,
+    /// As conexões com IA.
+    pub(crate) ai: crate::ai::AiState,
+    /// A sincronização entre dispositivos.
+    pub(crate) sync: crate::sync::SyncState,
+    /// O painel aberto sobre a janela (histórico, IA, compartilhar).
+    pub(crate) dialog: Option<crate::dialog::Dialog>,
+    pub(crate) dialog_focus: FocusHandle,
+    pub(crate) settings_tab: crate::settings::SettingsTab,
+    /// Atualização automática do app.
+    pub(crate) update: crate::update::UpdateState,
     /// A última lista de páginas enviada aos editores (para `[[`).
     page_refs: Vec<PageRef>,
     _subscriptions: Vec<Subscription>,
 }
+
+/// O que o workspace pede à janela.
+pub(crate) enum WorkspaceEvent {
+    /// Trocar o workspace por este backup.
+    Restore(std::path::PathBuf),
+}
+
+impl gpui_kit::EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
     /// Abre o workspace guardado em `store`, com as abas da última sessão. Num
@@ -133,6 +160,7 @@ impl Workspace {
                         }
                         None => Ok(()),
                     });
+                crate::sync::remember_starter(&mut store, &tree);
                 if let Err(error) = saved {
                     save_error = Some(format!("Não foi possível salvar: {error:#}").into());
                 }
@@ -141,6 +169,8 @@ impl Workspace {
             Ok(tree) => tree,
             Err(error) => {
                 save_error = Some(format!("Não foi possível ler o workspace: {error:#}").into());
+                // Solta o arquivo: gravar esta árvore vazia apagaria as páginas.
+                store = Store::open_in_memory().expect("SQLite em memória sempre abre");
                 PageTree::default()
             }
         };
@@ -182,6 +212,7 @@ impl Workspace {
             cx.subscribe_in(&title_input, window, Self::on_title_event),
             cx.on_app_quit(|this, cx| {
                 this.flush(cx);
+                this.install_update_on_quit();
                 async {}
             }),
         ];
@@ -200,10 +231,18 @@ impl Workspace {
             palette: None,
             recent,
             editors: HashMap::new(),
+            unreadable: HashMap::new(),
             dirty_content: HashSet::new(),
+            ai: crate::ai::AiState::new(window, cx),
+            sync: crate::sync::SyncState::idle(),
+            dialog: None,
+            dialog_focus: cx.focus_handle(),
+            settings_tab: Default::default(),
             page_sizes: HashMap::new(),
             size_dismissed,
             backup: crate::backup::BackupState::idle(),
+            covers: crate::cover_picker::CoverState::new(window, cx),
+            update: crate::update::UpdateState::idle(),
             page_refs: Vec::new(),
             icon_picker: false,
             settings,
@@ -213,6 +252,9 @@ impl Workspace {
         };
         this.show_active(window, cx);
         this.start_backups(cx);
+        this.start_updates(cx);
+        this.start_ai(cx);
+        this.start_sync(window, cx);
         this
     }
 
@@ -259,9 +301,11 @@ impl Workspace {
 
     /// Sincroniza a interface com a rota da aba ativa: o campo de título, a
     /// árvore aberta até a página, e agenda a gravação da sessão.
-    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.icon_picker = false;
+        self.covers.open = None;
         if let Some(Route::Page(id)) = self.route() {
+            self.load_cover_image(id, cx);
             self.ensure_editor(id, window, cx);
             self.recent.retain(|recent| *recent != id);
             self.recent.insert(0, id);
@@ -321,7 +365,7 @@ impl Workspace {
     }
 
     /// Depois de uma mudança na árvore, tira as abas de páginas que sumiram.
-    fn repair_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn repair_tabs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let fallback = self.first_page();
         if self.tabs.repair(&self.tree, fallback) {
             self.show_active(window, cx);
@@ -331,10 +375,16 @@ impl Workspace {
     // Editores
 
     /// Cria (na primeira vez) o editor da página, com o conteúdo gravado.
-    fn ensure_editor(&mut self, id: PageId, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_editor(
+        &mut self,
+        id: PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.editors.contains_key(&id) {
             return;
         }
+        self.unreadable.remove(&id);
         let doc = match self.store.load_content(id) {
             Ok(Some(snapshot)) => match PageDoc::from_snapshot(&snapshot) {
                 Ok(doc) => {
@@ -346,14 +396,14 @@ impl Workspace {
                     doc
                 }
                 Err(error) => {
-                    self.save_error = Some(format!("{error}").into());
-                    PageDoc::new()
+                    self.unreadable.insert(id, format!("{error}").into());
+                    return;
                 }
             },
             Ok(None) => PageDoc::new(),
             Err(error) => {
-                self.save_error = Some(format!("Não foi possível ler a página: {error:#}").into());
-                PageDoc::new()
+                self.unreadable.insert(id, format!("{error:#}").into());
+                return;
             }
         };
         self.open_editor(id, doc, window, cx);
@@ -381,6 +431,7 @@ impl Workspace {
         };
         let top = chrome(crate::chrome::Part::Top);
         let bottom = chrome(crate::chrome::Part::Bottom);
+        let saved_version = doc.version();
         let editor = cx.new(|cx| {
             let mut editor = PageEditor::new(doc, assets, window, cx);
             editor.set_pages(pages);
@@ -397,6 +448,8 @@ impl Workspace {
             id,
             OpenEditor {
                 editor,
+                saved_version,
+                recorded_at: None,
                 _subscription: subscription,
             },
         );
@@ -419,6 +472,7 @@ impl Workspace {
                 self.changed(cx);
             }
             EditorEvent::OpenCommandPalette => self.toggle_palette(window, cx),
+            EditorEvent::AskAi(target) => self.open_ai_writer(id, target, window, cx),
             EditorEvent::OpenPage(page) => self.open_page(page, window, cx),
             EditorEvent::NavigateBack => self.go_back(&GoBack, window, cx),
             EditorEvent::NavigateForward => self.go_forward(&GoForward, window, cx),

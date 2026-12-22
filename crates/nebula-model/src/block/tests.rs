@@ -657,3 +657,65 @@ fn link_paragraphs_go_to_the_end() {
     assert_eq!(linked, [12..26]);
     assert_eq!(doc.linked_pages().len(), 1);
 }
+
+#[test]
+fn versions_can_be_seen_and_restored() {
+    let mut doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "antes")]);
+    let id = doc.blocks()[0].id;
+    let version = doc.version();
+    doc.set_text(id, "depois").unwrap();
+    doc.insert_after(id, BlockKind::Heading1, "novo").unwrap();
+
+    // O histórico vai junto no snapshot.
+    let mut doc = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+    assert_eq!(
+        doc.at_version(&version).unwrap().plain_text().trim(),
+        "antes"
+    );
+    assert!(doc.plain_text().contains("novo"));
+
+    doc.restore_version(&version).unwrap();
+    assert_eq!(doc.plain_text().trim(), "antes");
+    assert!(doc.undo());
+    assert!(doc.plain_text().contains("depois"));
+    assert!(doc.restore_version(b"lixo").is_err());
+}
+
+#[test]
+fn merging_keeps_the_edits_of_both_sides() {
+    let base = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "base")]);
+    let id = base.blocks()[0].id;
+    let mut a = PageDoc::from_snapshot(&base.snapshot()).unwrap();
+    let mut b = PageDoc::from_snapshot(&base.snapshot()).unwrap();
+    a.insert_after(id, BlockKind::Paragraph, "do A").unwrap();
+    b.set_text(id, "base editada no B").unwrap();
+
+    let merged = a.merge(&b.snapshot()).unwrap();
+    assert_eq!(
+        merged,
+        Merged {
+            changed: true,
+            ahead: true
+        }
+    );
+    assert!(a.plain_text().contains("do A") && a.plain_text().contains("editada no B"));
+
+    let merged = b.merge(&a.snapshot()).unwrap();
+    assert_eq!(
+        merged,
+        Merged {
+            changed: true,
+            ahead: false
+        }
+    );
+    assert_eq!(a.plain_text(), b.plain_text());
+    let again = b.merge(&a.snapshot()).unwrap();
+    assert_eq!(
+        again,
+        Merged {
+            changed: false,
+            ahead: false
+        }
+    );
+    assert!(b.merge(b"lixo").is_err());
+}

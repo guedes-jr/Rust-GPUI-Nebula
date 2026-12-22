@@ -1,0 +1,133 @@
+//! Diagramas Mermaid (fluxo, sequência, classes, estados, ER, Gantt…)
+//! desenhados em SVG, sem navegador.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use anyhow::{Result, anyhow, bail};
+use mermaid_rs_renderer::{RenderOptions, Theme, measure, render_strict};
+
+/// A linguagem dos blocos de código que viram diagrama.
+pub const LANGUAGE: &str = "mermaid";
+
+/// Um diagrama maior que isto não é desenhado (o desenho fica lento).
+const MAX_SOURCE: usize = 50_000;
+
+/// O exemplo de um diagrama novo.
+pub const EXAMPLE: &str =
+    "flowchart LR\n    A[Início] --> B{Decisão}\n    B -->|Sim| C[Faz]\n    B -->|Não| D[Não faz]";
+
+/// Exemplos dos outros tipos de diagrama.
+pub const SEQUENCE: &str = "sequenceDiagram\n    participant P as Pessoa\n    participant A as API\n    participant B as Banco\n    P->>A: Faz o pedido\n    A->>B: Consulta\n    B-->>A: Dados\n    A-->>P: Resposta";
+pub const DATABASE: &str = "erDiagram\n    CLIENTE ||--o{ PEDIDO : faz\n    PEDIDO ||--|{ ITEM : contem\n    CLIENTE {\n        int id PK\n        string nome\n    }\n    PEDIDO {\n        int id PK\n        int cliente_id FK\n        date data\n    }\n    ITEM {\n        int id PK\n        int quantidade\n    }";
+pub const CLASSES: &str = "classDiagram\n    class Conta {\n        +String titular\n        +depositar(valor)\n    }\n    class Poupanca {\n        +render()\n    }\n    Conta <|-- Poupanca";
+pub const STATES: &str = "stateDiagram-v2\n    [*] --> Rascunho\n    Rascunho --> Revisao: envia\n    Revisao --> Publicado: aprova\n    Revisao --> Recusado: recusa\n    Publicado --> [*]";
+pub const TIMELINE: &str = "gantt\n    title Cronograma\n    dateFormat YYYY-MM-DD\n    section Planejamento\n    Escopo :a1, 2027-01-04, 5d\n    Design :a2, after a1, 7d\n    section Entrega\n    Desenvolvimento :b1, after a2, 14d\n    Testes :b2, after b1, 5d";
+pub const MINDMAP: &str = "mindmap\n  root((Projeto))\n    Ideias\n      Pesquisa\n      Referencias\n    Tarefas\n      Agora\n      Depois\n    Riscos";
+
+/// Um diagrama pronto.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Diagram {
+    pub svg: String,
+    pub width: f32,
+    pub height: f32,
+}
+
+/// As cores do desenho.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Palette {
+    /// Para o tema escuro do app.
+    Dark,
+    /// Para páginas exportadas e impressas.
+    Light,
+}
+
+fn theme(palette: Palette) -> Theme {
+    let mut theme = Theme::modern();
+    theme.font_family = "Inter, Helvetica, Arial, sans-serif".into();
+    if palette == Palette::Dark {
+        let mut set = |field: fn(&mut Theme) -> &mut String, value: &str| {
+            *field(&mut theme) = value.to_string();
+        };
+        set(|t| &mut t.background, "transparent");
+        set(|t| &mut t.primary_color, "#26263a");
+        set(|t| &mut t.primary_text_color, "#ececf4");
+        set(|t| &mut t.primary_border_color, "#8b7cf6");
+        set(|t| &mut t.line_color, "#9a9ab0");
+        set(|t| &mut t.secondary_color, "#1f2a3d");
+        set(|t| &mut t.tertiary_color, "#1b1b28");
+        set(|t| &mut t.text_color, "#ececf4");
+        set(|t| &mut t.edge_label_background, "#1b1b28");
+        set(|t| &mut t.cluster_background, "#1b1b28");
+        set(|t| &mut t.cluster_border, "#44445c");
+        set(|t| &mut t.sequence_actor_fill, "#26263a");
+        set(|t| &mut t.sequence_actor_border, "#8b7cf6");
+        set(|t| &mut t.sequence_actor_line, "#5e5e74");
+        set(|t| &mut t.sequence_note_fill, "#33301f");
+        set(|t| &mut t.sequence_note_border, "#8a7a3a");
+        set(|t| &mut t.sequence_activation_fill, "#3a3a56");
+        set(|t| &mut t.sequence_activation_border, "#8b7cf6");
+        set(|t| &mut t.pie_title_text_color, "#ececf4");
+        set(|t| &mut t.pie_legend_text_color, "#ececf4");
+    }
+    theme
+}
+
+/// Desenha `source`. O erro diz o que não foi entendido.
+pub fn render(source: &str, palette: Palette) -> Result<Diagram> {
+    if source.trim().is_empty() {
+        bail!("diagrama vazio");
+    }
+    if source.len() > MAX_SOURCE {
+        bail!("diagrama grande demais para desenhar");
+    }
+    let options = || RenderOptions {
+        theme: theme(palette),
+        ..RenderOptions::default()
+    };
+    // O texto vem da pessoa enquanto ela digita: um caso que o desenhista não
+    // previu não pode derrubar o app.
+    catch_unwind(AssertUnwindSafe(|| {
+        let svg = render_strict(source, options()).map_err(|error| anyhow!("{error}"))?;
+        let size = measure(source, options())?;
+        Ok(Diagram {
+            svg,
+            width: size.width,
+            height: size.height,
+        })
+    }))
+    .unwrap_or_else(|_| bail!("não foi possível desenhar este diagrama"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn draws_common_diagrams() {
+        for source in [
+            EXAMPLE,
+            SEQUENCE,
+            DATABASE,
+            CLASSES,
+            STATES,
+            TIMELINE,
+            MINDMAP,
+            "sequenceDiagram\n  Ana->>API: pede\n  API-->>Ana: responde",
+            "erDiagram\n  PAGINA ||--o{ BLOCO : tem",
+            "stateDiagram-v2\n  [*] --> Aberto\n  Aberto --> [*]",
+        ] {
+            for palette in [Palette::Dark, Palette::Light] {
+                let diagram = render(source, palette).unwrap();
+                assert!(diagram.svg.contains("<svg"), "{source}");
+                assert!(diagram.width > 0. && diagram.height > 0.);
+                assert!(!diagram.svg.contains("foreignObject"));
+            }
+        }
+    }
+
+    #[test]
+    fn mistakes_are_errors_not_crashes() {
+        assert!(render("", Palette::Dark).is_err());
+        assert!(render("isto não é um diagrama", Palette::Dark).is_err());
+    }
+}

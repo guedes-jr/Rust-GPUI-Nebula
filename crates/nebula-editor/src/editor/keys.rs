@@ -436,6 +436,7 @@ impl PageEditor {
             if let Some(index) = self.row_index(id) {
                 self.rows[index].block.checked = !checked;
             }
+            self.refresh_derived();
             self.changed(cx);
         }
     }

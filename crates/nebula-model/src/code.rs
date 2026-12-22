@@ -33,6 +33,7 @@ pub const LANGUAGES: &[CodeLanguage] = &[
     lang("java", "Java"),
     lang("markdown", "Markdown"),
     lang("diff", "Diff"),
+    lang("mermaid", "Diagrama (Mermaid)"),
 ];
 
 /// Rótulo da linguagem `id` (ou o próprio id, se for outra).

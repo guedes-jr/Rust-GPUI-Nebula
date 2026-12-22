@@ -80,6 +80,9 @@ impl Workspace {
                 bytes: snapshot.len(),
             };
             self.note_page_size(id, size, cx);
+            self.record_version(id, cx);
+            self.sync.dirty = true;
+            let version = self.editors[&id].editor.read(cx).doc().version();
             let saved = self
                 .store
                 .save_content(id, &snapshot, &text)
@@ -88,6 +91,8 @@ impl Workspace {
                 // Fica pendente para a próxima tentativa.
                 self.dirty_content.insert(id);
                 result = result.and(Err(error));
+            } else if let Some(open) = self.editors.get_mut(&id) {
+                open.saved_version = version;
             }
         }
         let error = result

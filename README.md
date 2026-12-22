@@ -68,19 +68,32 @@ pelos secrets descritos no arquivo).
 | `nebula-editor` | editor de blocos da página |
 | `nebula-io` | importar e exportar (Markdown, HTML, PDF, Notion), sem GPUI |
 | `nebula-backup` | backups locais (os 5 mais recentes) e envio ao Google Drive, sem GPUI |
+| `nebula-covers` | galeria de capas embutida e busca no Unsplash, sem GPUI |
+| `nebula-update` | atualização pelos releases do GitHub, sem GPUI |
+| `nebula-sync` | sincronização entre dispositivos e cópias compartilhadas pelo Drive, sem GPUI |
+| `nebula-ai` | conexões com Claude, OpenAI e Gemini (app instalado ou chave de API), sem GPUI |
+| `nebula-diagram` | diagramas Mermaid em SVG, sem GPUI |
 
-`model`, `storage`, `io` e `backup` não dependem de GPUI. Arquivos grandes ficam
+`model`, `storage`, `io`, `backup`, `covers`, `update`, `sync`, `ai` e
+`diagram` não dependem de GPUI. Arquivos grandes ficam
 divididos em submódulos por assunto (`editor/`, `block/`, `workspace/`).
+
+## Docs no app
+
+Os guias de `docs/guia/` e o `CHANGELOG.md` são embutidos no app (item "Docs" da
+sidebar). Ao publicar uma versão, troque "Próxima versão" no changelog pelo número
+e a data: um teste falha se a versão do `Cargo.toml` não estiver lá.
 
 ## Backup e Google Drive
 
 O app faz uma cópia do workspace por dia em `backups/`, ao lado do arquivo do
 workspace, e guarda as 5 mais recentes (Configurações → Backup automático).
-Para restaurar, feche o app e troque o `workspace.nebula` por um dos backups.
+Para restaurar, use Configurações → Backup: o estado atual é guardado antes. Se o
+arquivo não abrir, o app oferece os backups em vez de começar vazio.
 
 O envio ao Google Drive só acontece depois que a pessoa conecta a conta nas
 Configurações (autorizando no navegador) e com o envio ligado. Os backups vão
-para a pasta "Nebula Backups", e as imagens e anexos para a subpasta `assets/`.
+para a pasta "Nebula", e as imagens e anexos para a subpasta `assets/`.
 O escopo é `drive.file`: o app só enxerga os arquivos que ele mesmo criou. O
 token fica no chaveiro do sistema (Keychain ou Secret Service), nunca no
 workspace.
@@ -94,6 +107,46 @@ NEBULA_GOOGLE_CLIENT_ID=… NEBULA_GOOGLE_CLIENT_SECRET=… cargo run -p nebula-
 ```
 
 Sem ele, a seção do Drive avisa que a integração não está configurada.
+
+## Sincronização e compartilhamento
+
+Com a mesma conta Google em vários computadores (Configurações → Conexões), as
+páginas ficam iguais em todos: cada uma é um arquivo em `Nebula/paginas` no
+Drive, juntado pelo histórico do Loro. Não é edição ao vivo: o app confere a cada
+minuto, e envia poucos segundos depois de uma edição. "Compartilhar…" cria uma
+cópia de leitura como documento do Google. Usa o mesmo cliente OAuth do backup.
+
+## IA
+
+Em Configurações → Conexões, escolha o Claude Code, o Codex, o Gemini CLI ou o
+Antigravity instalado (com o login que você já tem), ou uma chave de API. Peça
+pela seleção de texto, por `/ia`, pelo menu da página ou pela busca (⌘K: perguntar
+às páginas, organizar). O painel mostra o que vai e para onde, e nada muda sem você
+aceitar. As chaves ficam no chaveiro do sistema.
+
+## Atualização automática
+
+Ao abrir e a cada 6 horas o app consulta o último release no GitHub. Se houver
+versão nova, baixa o instalador, confere o SHA-256 publicado pelo GitHub (e, no
+macOS, a assinatura e a versão) e troca o app ao clicar em "Reiniciar para
+atualizar" ou ao fechar. Dá para desligar em Configurações → Atualizações.
+
+Vale para o `.app` no macOS e o AppImage no Linux. O `.deb` só avisa e abre a
+página do release; builds de desenvolvimento só verificam quando se pede. Uma
+versão só chega às pessoas quando a tag `v*` vira um release com os instaladores.
+
+O teste com o release de verdade fica ignorado por padrão; ele troca a cópia
+indicada: `NEBULA_TEST_APP=/tmp/x/Nebula.app cargo test -p nebula-update -- --ignored`.
+
+## Capas
+
+A galeria embutida funciona sem internet (créditos em
+[assets/covers/CREDITS.md](assets/covers/CREDITS.md)). Para buscar no Unsplash,
+crie um app em <https://unsplash.com/oauth/applications> e cole a Access Key no
+seletor de capa: ela fica no chaveiro do sistema. Não a coloque na build, porque
+o Unsplash exige que ela fique em segredo. Em desenvolvimento, também vale
+`NEBULA_UNSPLASH_ACCESS_KEY`. As fotos do Unsplash são mostradas pelo endereço
+original, como a API exige: sem internet, a capa mostra um gradiente.
 
 ## Atalhos
 

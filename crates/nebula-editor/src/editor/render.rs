@@ -20,9 +20,16 @@ impl PageEditor {
         } else {
             px(2. + style.space_above + (style.line_height - 20.) / 2.)
         };
+        // A alça fica ao lado da tarefa, não da barra de progresso.
+        let top = if self.progress.contains_key(&id) {
+            top + px(outline::PROGRESS_HEIGHT)
+        } else {
+            top
+        };
         let group = SharedString::from(format!("block-group-{index}"));
         let label: SharedString = match block.kind {
             BlockKind::Divider => "Divisória".into(),
+            BlockKind::Toc => "Sumário".into(),
             _ if block.text.is_empty() => "Bloco vazio".into(),
             _ => block
                 .text
@@ -213,6 +220,17 @@ impl PageEditor {
                 .into_any_element();
         }
 
+        if block.kind == BlockKind::Toc {
+            return div()
+                .id(("block", index))
+                .test_support()
+                .w_full()
+                .pl(indent)
+                .py_1()
+                .child(self.render_toc(index, cx))
+                .into_any_element();
+        }
+
         let style = self.text_style(block.kind);
         // Menus abrem logo abaixo da primeira linha do bloco.
         let row_height = style.line_height + style.space_above;
@@ -359,25 +377,9 @@ impl PageEditor {
                 )
                 .child(content)
                 .into_any_element(),
-            BlockKind::Callout => h_flex()
-                .flex_1()
-                .items_start()
-                .gap_3()
-                .px_4()
-                .py_3()
-                .rounded_md()
-                .bg(color(BG_SURFACE))
-                .border_1()
-                .border_color(color(BORDER_SUBTLE))
-                .child(
-                    div()
-                        .h(px(style.line_height))
-                        .flex()
-                        .items_center()
-                        .child("💡"),
-                )
-                .child(content)
-                .into_any_element(),
+            BlockKind::Callout => {
+                self.render_callout(index, style.line_height, content.into_any_element(), cx)
+            }
             BlockKind::Code => v_flex()
                 .flex_1()
                 .min_w_0()
@@ -391,6 +393,7 @@ impl PageEditor {
                     // O editor de código pinta um pouco além da altura pedida.
                     div().pl_1().pr_2().py_2().overflow_hidden().child(content),
                 )
+                .children(self.render_diagram(index, block))
                 .when(collapsible, |this| {
                     this.child(
                         div()
@@ -426,116 +429,120 @@ impl PageEditor {
             _ => content.into_any_element(),
         };
 
-        h_flex()
-            .id(("block", index))
-            .test_support()
-            .w_full()
-            .items_start()
-            .pl(indent)
-            .py_0p5()
-            .pt(px(2. + style.space_above))
-            .gap_1()
-            .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
-                this.on_enter(id, action, window, cx)
-            }))
-            .capture_action(
-                cx.listener(move |this, _: &Backspace, window, cx| {
+        let line =
+            h_flex()
+                .id(("block", index))
+                .test_support()
+                .w_full()
+                .items_start()
+                .pl(indent)
+                .py_0p5()
+                .pt(px(2. + style.space_above))
+                .gap_1()
+                .capture_action(cx.listener(move |this, action: &Enter, window, cx| {
+                    this.on_enter(id, action, window, cx)
+                }))
+                .capture_action(cx.listener(move |this, _: &Backspace, window, cx| {
                     this.on_backspace(id, window, cx)
-                }),
-            )
-            .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
-                this.on_indent(id, 1, window, cx)
-            }))
-            .capture_action(cx.listener(move |this, _: &OutdentInline, window, cx| {
-                this.on_indent(id, -1, window, cx)
-            }))
-            .capture_action(cx.listener(|_, _: &Indent, _, cx| {
-                cx.stop_propagation();
-                cx.emit(EditorEvent::NavigateForward);
-            }))
-            .capture_action(cx.listener(|_, _: &Outdent, _, cx| {
-                cx.stop_propagation();
-                cx.emit(EditorEvent::NavigateBack);
-            }))
-            .capture_action(
-                cx.listener(move |this, _: &MoveUp, window, cx| {
+                }))
+                .capture_action(cx.listener(move |this, _: &IndentInline, window, cx| {
+                    this.on_indent(id, 1, window, cx)
+                }))
+                .capture_action(cx.listener(move |this, _: &OutdentInline, window, cx| {
+                    this.on_indent(id, -1, window, cx)
+                }))
+                .capture_action(cx.listener(|_, _: &Indent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(EditorEvent::NavigateForward);
+                }))
+                .capture_action(cx.listener(|_, _: &Outdent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(EditorEvent::NavigateBack);
+                }))
+                .capture_action(cx.listener(move |this, _: &MoveUp, window, cx| {
                     this.on_vertical(id, -1, window, cx)
-                }),
-            )
-            .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
-                this.on_vertical(id, 1, window, cx)
-            }))
-            .capture_action(cx.listener(move |this, _: &MoveLeft, window, cx| {
-                this.on_horizontal(id, -1, window, cx)
-            }))
-            .capture_action(cx.listener(move |this, _: &MoveRight, window, cx| {
-                this.on_horizontal(id, 1, window, cx)
-            }))
-            .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
-                if this.slash.as_ref().is_some_and(|menu| menu.block == id) {
-                    cx.stop_propagation();
-                    this.slash = None;
-                    cx.notify();
-                } else if this.link_menu.as_ref().is_some_and(|menu| menu.block == id) {
-                    cx.stop_propagation();
-                    this.link_menu = None;
-                    cx.notify();
-                } else if this.link_edit.is_none() {
-                    // Esc num bloco seleciona o bloco inteiro.
-                    cx.stop_propagation();
-                    this.select_blocks(index, index, window, cx);
-                }
-            }))
-            .capture_action(
-                cx.listener(move |this, _: &Paste, window, cx| this.on_paste(id, window, cx)),
-            )
-            .capture_action(cx.listener(move |this, _: &SelectAll, window, cx| {
-                // ⌘A com o texto todo já selecionado seleciona todos os blocos.
-                let Some(row) = this.row(id) else {
-                    return;
-                };
-                let range = row.input.selected_range(cx);
-                if range == (0..row.block.text.len()) {
-                    cx.stop_propagation();
-                    let last = this.rows.len().saturating_sub(1);
-                    this.select_blocks(0, last, window, cx);
-                }
-            }))
-            .capture_action(cx.listener(
-                move |this, _: &gpui_kit::base::actions::SelectUp, window, cx| {
-                    this.on_shift_vertical(id, index, -1, window, cx)
-                },
-            ))
-            .capture_action(cx.listener(
-                move |this, _: &gpui_kit::base::actions::SelectDown, window, cx| {
-                    this.on_shift_vertical(id, index, 1, window, cx)
-                },
-            ))
-            .relative()
-            .children(marker)
-            .child(body)
-            .when(self.link_menu_open_in(id), |this| {
-                this.child(self.render_link_menu(row_height + 6., cx))
-            })
-            .when(self.slash_open_in(id), |this| {
-                this.child(self.render_slash_menu(row_height + 6., cx))
-            })
-            .when(
-                self.selection
-                    .as_ref()
-                    .is_some_and(|(block, _)| *block == id)
-                    || self.link_edit.as_ref().is_some_and(|edit| edit.block == id),
-                |this| this.child(self.render_format_bar(row_height + 6., cx)),
-            )
-            .when_some(
-                self.cursor_link
-                    .clone()
-                    .filter(|(block, _, _)| *block == id && self.selection.is_none()),
-                |this, (_, range, url)| {
-                    this.child(self.render_link_chip(id, range, url, row_height + 6., cx))
-                },
-            )
-            .into_any_element()
+                }))
+                .capture_action(cx.listener(move |this, _: &MoveDown, window, cx| {
+                    this.on_vertical(id, 1, window, cx)
+                }))
+                .capture_action(cx.listener(move |this, _: &MoveLeft, window, cx| {
+                    this.on_horizontal(id, -1, window, cx)
+                }))
+                .capture_action(cx.listener(move |this, _: &MoveRight, window, cx| {
+                    this.on_horizontal(id, 1, window, cx)
+                }))
+                .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
+                    if this.slash.as_ref().is_some_and(|menu| menu.block == id) {
+                        cx.stop_propagation();
+                        this.slash = None;
+                        cx.notify();
+                    } else if this.link_menu.as_ref().is_some_and(|menu| menu.block == id) {
+                        cx.stop_propagation();
+                        this.link_menu = None;
+                        cx.notify();
+                    } else if this.link_edit.is_none() {
+                        // Esc num bloco seleciona o bloco inteiro.
+                        cx.stop_propagation();
+                        this.select_blocks(index, index, window, cx);
+                    }
+                }))
+                .capture_action(
+                    cx.listener(move |this, _: &Paste, window, cx| this.on_paste(id, window, cx)),
+                )
+                .capture_action(cx.listener(move |this, _: &SelectAll, window, cx| {
+                    // ⌘A com o texto todo já selecionado seleciona todos os blocos.
+                    let Some(row) = this.row(id) else {
+                        return;
+                    };
+                    let range = row.input.selected_range(cx);
+                    if range == (0..row.block.text.len()) {
+                        cx.stop_propagation();
+                        let last = this.rows.len().saturating_sub(1);
+                        this.select_blocks(0, last, window, cx);
+                    }
+                }))
+                .capture_action(cx.listener(
+                    move |this, _: &gpui_kit::base::actions::SelectUp, window, cx| {
+                        this.on_shift_vertical(id, index, -1, window, cx)
+                    },
+                ))
+                .capture_action(cx.listener(
+                    move |this, _: &gpui_kit::base::actions::SelectDown, window, cx| {
+                        this.on_shift_vertical(id, index, 1, window, cx)
+                    },
+                ))
+                .relative()
+                .children(marker)
+                .child(body)
+                .when(self.link_menu_open_in(id), |this| {
+                    this.child(self.render_link_menu(row_height + 6., cx))
+                })
+                .when(self.slash_open_in(id), |this| {
+                    this.child(self.render_slash_menu(row_height + 6., cx))
+                })
+                .when(
+                    self.selection
+                        .as_ref()
+                        .is_some_and(|(block, _)| *block == id)
+                        || self.link_edit.as_ref().is_some_and(|edit| edit.block == id),
+                    |this| this.child(self.render_format_bar(row_height + 6., cx)),
+                )
+                .when_some(
+                    self.cursor_link
+                        .clone()
+                        .filter(|(block, _, _)| *block == id && self.selection.is_none()),
+                    |this, (_, range, url)| {
+                        this.child(self.render_link_chip(id, range, url, row_height + 6., cx))
+                    },
+                );
+        match self.render_progress(index) {
+            Some(progress) => v_flex()
+                .w_full()
+                .child(div().pl(indent).child(progress))
+                .child(line)
+                .into_any_element(),
+            None => line.into_any_element(),
+        }
     }
 }
 
@@ -737,6 +744,7 @@ pub(super) fn placeholder(kind: BlockKind, focused: bool) -> &'static str {
         | BlockKind::Divider
         | BlockKind::Image
         | BlockKind::File
-        | BlockKind::Table => "",
+        | BlockKind::Table
+        | BlockKind::Toc => "",
     }
 }

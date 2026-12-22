@@ -1,7 +1,7 @@
 //! Slash menu: os tipos de bloco que `/` oferece, e quando ele abre.
 
 use nebula_model::{
-    BlockKind,
+    BlockKind, Tone,
     fuzzy::{fold, score},
 };
 
@@ -14,15 +14,29 @@ pub(crate) struct SlashItem {
     /// Marca curta mostrada no quadradinho à esquerda.
     pub(crate) glyph: &'static str,
     keywords: &'static str,
+    pub(crate) extra: Extra,
 }
 
-pub(crate) const ITEMS: [SlashItem; 15] = [
+/// O que um item faz além de mudar o tipo do bloco.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Extra {
+    None,
+    /// Código em Mermaid, já com este exemplo.
+    Diagram(&'static str),
+    /// Tipo do destaque.
+    Tone(Tone),
+    /// Pede um texto à IA.
+    Ai,
+}
+
+pub(crate) const ITEMS: [SlashItem; 28] = [
     SlashItem {
         kind: BlockKind::Paragraph,
         label: "Texto",
         hint: "Parágrafo simples",
         glyph: "T",
         keywords: "paragrafo normal",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Heading1,
@@ -30,6 +44,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Título de seção grande",
         glyph: "H1",
         keywords: "h1 heading cabecalho",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Heading2,
@@ -37,6 +52,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Título de seção médio",
         glyph: "H2",
         keywords: "h2 heading subtitulo",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Heading3,
@@ -44,6 +60,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Título de seção pequeno",
         glyph: "H3",
         keywords: "h3 heading",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Bullet,
@@ -51,6 +68,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Lista com marcadores",
         glyph: "•",
         keywords: "bullet marcadores topicos",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Numbered,
@@ -58,6 +76,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Lista com números",
         glyph: "1.",
         keywords: "numbered ordenada passos",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Todo,
@@ -65,6 +84,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Item com caixa de marcar",
         glyph: "☐",
         keywords: "todo checklist checkbox",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Toggle,
@@ -72,6 +92,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Título que mostra ou esconde o que vem dentro",
         glyph: "▸",
         keywords: "toggle recolher expandir detalhes sanfona",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Quote,
@@ -79,13 +100,47 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Trecho em destaque lateral",
         glyph: "❝",
         keywords: "quote blockquote",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Callout,
         label: "Destaque",
         hint: "Caixa com observação",
         glyph: "💡",
-        keywords: "callout nota aviso dica",
+        keywords: "callout nota",
+        extra: Extra::Tone(Tone::Note),
+    },
+    SlashItem {
+        kind: BlockKind::Callout,
+        label: "Informação",
+        hint: "Destaque azul",
+        glyph: "ℹ️",
+        keywords: "callout destaque info nota",
+        extra: Extra::Tone(Tone::Info),
+    },
+    SlashItem {
+        kind: BlockKind::Callout,
+        label: "Dica",
+        hint: "Destaque verde",
+        glyph: "✅",
+        keywords: "callout destaque tip sucesso",
+        extra: Extra::Tone(Tone::Tip),
+    },
+    SlashItem {
+        kind: BlockKind::Callout,
+        label: "Aviso",
+        hint: "Destaque amarelo",
+        glyph: "⚠️",
+        keywords: "callout destaque warning atencao cuidado",
+        extra: Extra::Tone(Tone::Warning),
+    },
+    SlashItem {
+        kind: BlockKind::Callout,
+        label: "Perigo",
+        hint: "Destaque vermelho",
+        glyph: "🚫",
+        keywords: "callout destaque danger erro critico",
+        extra: Extra::Tone(Tone::Danger),
     },
     SlashItem {
         kind: BlockKind::Code,
@@ -93,6 +148,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Bloco de código",
         glyph: "{}",
         keywords: "code snippet programa",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Table,
@@ -100,6 +156,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Grade de linhas e colunas",
         glyph: "▦",
         keywords: "table grade planilha colunas linhas",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Image,
@@ -107,6 +164,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Enviar uma imagem (ou cole um print)",
         glyph: "🖼",
         keywords: "foto print screenshot png jpg figura",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::File,
@@ -114,6 +172,7 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Anexar um arquivo",
         glyph: "📎",
         keywords: "anexo pdf zip documento upload",
+        extra: Extra::None,
     },
     SlashItem {
         kind: BlockKind::Divider,
@@ -121,6 +180,79 @@ pub(crate) const ITEMS: [SlashItem; 15] = [
         hint: "Linha separando seções",
         glyph: "—",
         keywords: "divider separador linha hr",
+        extra: Extra::None,
+    },
+    SlashItem {
+        kind: BlockKind::Toc,
+        label: "Sumário",
+        hint: "Os títulos da página, com links",
+        glyph: "☰",
+        keywords: "indice toc table of contents titulos",
+        extra: Extra::None,
+    },
+    SlashItem {
+        kind: BlockKind::Code,
+        label: "Diagrama: fluxograma",
+        hint: "Passos e decisões",
+        glyph: "◇",
+        keywords: "diagrama mermaid grafico flowchart fluxo processo",
+        extra: Extra::Diagram(nebula_diagram::EXAMPLE),
+    },
+    SlashItem {
+        kind: BlockKind::Code,
+        label: "Sequência",
+        hint: "Diagrama de quem chama quem, em ordem",
+        glyph: "⇄",
+        keywords: "diagrama mermaid grafico sequence api chamadas",
+        extra: Extra::Diagram(nebula_diagram::SEQUENCE),
+    },
+    SlashItem {
+        kind: BlockKind::Code,
+        label: "Banco de dados",
+        hint: "Diagrama de tabelas e relações",
+        glyph: "⛁",
+        keywords: "diagrama mermaid grafico er entidade relacionamento sql",
+        extra: Extra::Diagram(nebula_diagram::DATABASE),
+    },
+    SlashItem {
+        kind: BlockKind::Code,
+        label: "Classes",
+        hint: "Diagrama de classes",
+        glyph: "▤",
+        keywords: "diagrama mermaid grafico uml class objetos",
+        extra: Extra::Diagram(nebula_diagram::CLASSES),
+    },
+    SlashItem {
+        kind: BlockKind::Code,
+        label: "Estados",
+        hint: "Diagrama de situações e mudanças",
+        glyph: "◉",
+        keywords: "diagrama mermaid grafico state maquina status",
+        extra: Extra::Diagram(nebula_diagram::STATES),
+    },
+    SlashItem {
+        kind: BlockKind::Code,
+        label: "Cronograma",
+        hint: "Etapas no tempo (Gantt)",
+        glyph: "▬",
+        keywords: "diagrama mermaid grafico gantt prazo planejamento",
+        extra: Extra::Diagram(nebula_diagram::TIMELINE),
+    },
+    SlashItem {
+        kind: BlockKind::Code,
+        label: "Mapa mental",
+        hint: "Ideias a partir de um tema",
+        glyph: "✳",
+        keywords: "diagrama mermaid grafico mindmap brainstorm",
+        extra: Extra::Diagram(nebula_diagram::MINDMAP),
+    },
+    SlashItem {
+        kind: BlockKind::Paragraph,
+        label: "Escrever com IA",
+        hint: "Peça um texto, um modelo ou um diagrama",
+        glyph: "✨",
+        keywords: "ia ai claude gemini codex gerar criar",
+        extra: Extra::Ai,
     },
 ];
 

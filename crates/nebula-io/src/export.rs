@@ -239,6 +239,52 @@ pub fn page_as_markdown(title: &str, icon: Option<&str>, blocks: &[Block]) -> St
     page_markdown(&page, &links)
 }
 
+/// Links de uma página que vai sozinha: as imagens dentro do próprio HTML.
+struct Embedded<'a>(&'a AssetLibrary);
+
+impl Links for Embedded<'_> {
+    fn asset(&self, id: &str) -> String {
+        use base64::Engine as _;
+        let mime = match id.rsplit('.').next().unwrap_or_default() {
+            "png" => "image/png",
+            "jpg" | "jpeg" => "image/jpeg",
+            "gif" => "image/gif",
+            "webp" => "image/webp",
+            "svg" => "image/svg+xml",
+            _ => "application/octet-stream",
+        };
+        fs::read(self.0.path(id))
+            .map(|bytes| {
+                let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+                format!("data:{mime};base64,{data}")
+            })
+            .unwrap_or_default()
+    }
+
+    fn page(&self, _: &str) -> Option<String> {
+        None
+    }
+}
+
+/// A página num HTML só, para virar um documento do Google.
+pub fn share_html(page: &ExportPage, assets: &AssetLibrary) -> String {
+    let mut blocks = page.blocks.clone();
+    for block in &mut blocks {
+        // O Google Docs descarta SVG: o diagrama vai como código.
+        if block.lang == nebula_diagram::LANGUAGE {
+            block.lang.clear();
+        }
+    }
+    html::page_html(&HtmlPage {
+        title: &page.title,
+        icon: page.icon.as_deref(),
+        cover: false,
+        body: html::blocks_to_html(&blocks, &Embedded(assets)),
+        children: Vec::new(),
+        print: false,
+    })
+}
+
 /// Uma página em HTML que abre o diálogo de impressão ao carregar: no
 /// navegador, "Salvar como PDF". Grava em `dir` com as imagens ao lado.
 pub fn export_print(page: &ExportPage, assets: &AssetLibrary, dir: &Path) -> Result<PathBuf> {
@@ -287,6 +333,31 @@ mod tests {
             cover: false,
             blocks: PageDoc::from_parsed(&parse_markdown(markdown)).blocks(),
         }
+    }
+
+    #[test]
+    fn a_shared_page_carries_its_images() {
+        let assets = AssetLibrary::new(temp("share"));
+        let picture = assets.import_bytes(b"\x89PNG fake", "foto.png").unwrap();
+        let mut doc = PageDoc::from_parsed(&parse_markdown("Oi\n\n```mermaid\nflowchart LR\n```"));
+        doc.insert_asset(
+            0,
+            BlockKind::Image,
+            &AssetInfo {
+                id: picture.id.clone(),
+                name: picture.name.clone(),
+                size: picture.size,
+                dimensions: None,
+            },
+        )
+        .unwrap();
+        let page = ExportPage {
+            blocks: doc.blocks(),
+            ..page("Guia", None, "")
+        };
+        let html = share_html(&page, &assets);
+        assert!(html.contains("data:image/png;base64,iVBOR"));
+        assert!(html.contains("flowchart LR") && !html.contains("<svg"));
     }
 
     #[test]

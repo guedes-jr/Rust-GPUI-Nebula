@@ -1,10 +1,13 @@
+mod ai;
 mod code;
 mod columns;
+mod diagram;
 mod find;
 mod inline;
 mod keys;
 mod links;
 mod media;
+mod outline;
 mod overlays;
 mod paste;
 mod render;
@@ -16,7 +19,10 @@ mod perf;
 #[cfg(test)]
 pub(crate) mod tests;
 
-pub use self::links::PageRef;
+pub use self::{
+    ai::{AiPlacement, AiTarget},
+    links::PageRef,
+};
 
 use std::{
     collections::{HashMap, HashSet},
@@ -131,6 +137,8 @@ pub enum EditorEvent {
     OpenCommandPalette,
     /// "Abrir página" num link `[[…]]`.
     OpenPage(nebula_model::PageId),
+    /// Pedido de IA: sobre um trecho, um bloco de código ou para escrever ali.
+    AskAi(AiTarget),
 }
 
 struct Row {
@@ -181,6 +189,13 @@ pub struct PageEditor {
     focus_handle: FocusHandle,
     /// Bloco de código com o seletor de linguagem aberto.
     language_picker: Option<BlockId>,
+    /// Destaque com a escolha de tipo aberta.
+    tone_picker: Option<BlockId>,
+    slash_scroll: gpui_kit::ScrollHandle,
+    /// Os títulos da página, para o sumário.
+    outline: Vec<self::outline::Heading>,
+    /// Progresso de cada checklist, na primeira tarefa dele.
+    progress: HashMap<BlockId, (usize, usize)>,
     /// Bloco de código copiado há pouco ("Copiado" no botão).
     copied: Option<BlockId>,
     copied_reset: Option<Task<()>>,
@@ -216,6 +231,8 @@ pub struct PageEditor {
     /// Fonte do texto corrido (o código continua monoespaçado).
     font_family: SharedString,
     link_menu: Option<LinkMenu>,
+    /// Os desenhos dos blocos Mermaid.
+    diagrams: HashMap<BlockId, self::diagram::Drawing>,
 }
 
 /// Slash menu aberto num bloco.
@@ -244,6 +261,7 @@ impl PageEditor {
             thumbnails: HashMap::new(),
             pages: Vec::new(),
             link_menu: None,
+            diagrams: HashMap::new(),
             list_state: ListState::new(2, ListAlignment::Top, px(800.)),
             header: None,
             footer: None,
@@ -268,6 +286,10 @@ impl PageEditor {
             pending_focus: None,
             focus_handle: cx.focus_handle(),
             language_picker: None,
+            tone_picker: None,
+            slash_scroll: gpui_kit::ScrollHandle::new(),
+            outline: Vec::new(),
+            progress: HashMap::new(),
             copied: None,
             copied_reset: None,
             expanded_code: HashSet::new(),
@@ -413,6 +435,7 @@ impl PageEditor {
         }
         self.refresh_layout();
         self.update_list(&old_ids, &changed, cx);
+        self.refresh_derived();
         cx.notify();
     }
 
@@ -593,6 +616,7 @@ impl PageEditor {
         {
             self.request_thumbnail(index, cx);
         }
+        self.request_diagram(index, cx);
         let Some(row) = self.rows.get(index) else {
             return;
         };
@@ -780,6 +804,9 @@ impl PageEditor {
             self.rows[index].block.text = value;
             self.refresh_spans(id, cx);
             self.remeasure_row(index);
+            if self.rows[index].block.kind.is_heading() {
+                self.refresh_derived();
+            }
             self.changed(cx);
         }
     }

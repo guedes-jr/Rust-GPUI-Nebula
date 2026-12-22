@@ -141,7 +141,7 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
       digitação < 8 ms por frame. *(2000 blocos: abre em ~70 ms, ~0,8 ms por frame)*
 - [x] Configurações: fonte, largura da página, atalhos. *(atalhos listados; editar atalhos fica para depois)*
 - [x] Builds `.dmg` (macOS, com assinatura e notarização) e `AppImage`/`.deb` (Linux). *(scripts em `scripts/`; assinatura/notarização precisam de uma conta Apple Developer; o build de Linux roda na CI de release e ainda não foi testado numa máquina Linux)*
-- [ ] Auto-update (fase opcional).
+- [x] Auto-update pelos releases do GitHub (`nebula-update`). *(`.app` no macOS e AppImage no Linux se trocam sozinhos; o `.deb` só avisa)*
 
 ### Melhorias pós-MVP
 - [x] Blocos de código mostram até 50 linhas inteiros; acima disso começam recolhidos, com "Mostrar todas as N linhas".
@@ -155,8 +155,20 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
       nova, irmã, com links de ida e volta; "Continuar aqui" só volta a avisar no dobro.
 - [x] Backup automático diário guardando os 5 mais recentes, e envio ao Google Drive depois
       que a pessoa autoriza (OAuth com PKCE, escopo `drive.file`, token no chaveiro).
+- [x] Seletor de capa: gradientes, galeria embutida (12 fotos da NASA), busca no Unsplash com a
+      chave da pessoa e imagem do computador; com capa, o ícone fica sobre a borda dela.
 - [x] Código reorganizado: `editor.rs`, `block.rs` e `workspace.rs` divididos em submódulos
       por assunto; o crate vazio `nebula-search` saiu.
+
+### Proteção dos dados, IA e conta Google
+- [x] Tela de erro quando o workspace não abre, restaurar backups pelo app, histórico de versões das páginas
+- [x] Configurações em seções; diagramas Mermaid
+- [x] Área Docs (guias e novidades)
+- [x] Sumário, destaques com tipo, progresso no checklist e modelos de diagrama
+- [ ] Tabela com tipos de coluna (data, seleção, caixa), filtro e ordem; depois kanban, calendário e gráficos
+- [ ] Editor visual de fluxograma
+- [x] IA pelos apps instalados (Claude Code, Codex, Gemini CLI, Antigravity) ou por chave de API: texto selecionado, `/ia`, perguntar às páginas, organizar
+- [x] Sincronizar entre dispositivos da mesma conta Google e compartilhar cópias de leitura (falta testar com o Drive real: precisa do cliente OAuth)
 
 ### Fase 8 — Compartilhamento e cloud (a alinhar depois)
 Já preparado pela escolha do Loro e pelo isolamento em `nebula-sync`:

@@ -20,6 +20,7 @@ impl Workspace {
                 match self.route() {
                     Some(Route::Trash) => Some("Lixeira"),
                     Some(Route::Settings) => Some("Configurações"),
+                    Some(Route::Docs(_)) => Some("Docs"),
                     _ => None,
                 },
                 |this, label| {
@@ -136,6 +137,8 @@ impl Workspace {
                         })),
                 )
                 .child(div().w_2())
+                .children(self.render_sync_status(cx))
+                .children(self.render_update_button(cx))
                 .when_some(self.notice.clone(), |this, notice| {
                     this.child(
                         h_flex()
@@ -170,6 +173,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette = self.render_palette(cx);
+        let dialog = self.render_dialog(cx);
         v_flex()
             .relative()
             .size_full()
@@ -206,6 +210,7 @@ impl Render for Workspace {
                             .child(self.render_tab_bar(cx))
                             .child(match self.route() {
                                 Some(Route::Trash) => self.render_trash(cx).into_any_element(),
+                                Some(Route::Docs(slug)) => self.render_docs(slug, cx),
                                 Some(Route::Settings) => {
                                     self.render_settings(cx).into_any_element()
                                 }
@@ -216,6 +221,7 @@ impl Render for Workspace {
                             }),
                     ),
             )
+            .children(dialog)
             .children(palette)
     }
 }

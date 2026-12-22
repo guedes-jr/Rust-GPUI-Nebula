@@ -5,10 +5,14 @@ use gpui_kit::{
     PathPromptOptions, SharedString, Styled, StyledImage as _, TestSupportExt as _, Window,
     deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
 };
+use nebula_covers::unsplash::{self, CoverPhoto};
 use nebula_model::{PageId, PageMeta};
 use nebula_theme::{color, palette::*};
 
-use crate::workspace::Workspace;
+use crate::{
+    cover_picker::{CoverImage, PickerTab},
+    workspace::Workspace,
+};
 
 /// Altura da faixa de capa.
 pub(crate) const COVER_HEIGHT: f32 = 190.;
@@ -21,7 +25,7 @@ pub(crate) const EMOJIS: &[&str] = &[
 ];
 
 /// Os gradientes de capa: pares de cores da paleta (e vizinhas), em 135°.
-const GRADIENTS: &[(u32, u32)] = &[
+pub(crate) const GRADIENTS: &[(u32, u32)] = &[
     (ACCENT_VIOLET, ACCENT_BLUE),
     (ACCENT_INDIGO, 0x22D3EE),
     (0xF472B6, ACCENT_VIOLET),
@@ -30,11 +34,12 @@ const GRADIENTS: &[(u32, u32)] = &[
     (0x334155, ACCENT_VIOLET),
 ];
 
-/// O que a capa guarda: `gradient:<n>` ou `asset:<id>`.
+/// O que a capa guarda: `gradient:<n>`, `asset:<id>` ou `unsplash:<foto>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Cover {
     Gradient(usize),
     Asset(String),
+    Unsplash(CoverPhoto),
 }
 
 impl Cover {
@@ -45,6 +50,9 @@ impl Cover {
                 .ok()
                 .map(|index: usize| Cover::Gradient(index % GRADIENTS.len()));
         }
+        if let Some(photo) = text.strip_prefix("unsplash:") {
+            return CoverPhoto::decode(photo).map(Cover::Unsplash);
+        }
         text.strip_prefix("asset:")
             .filter(|id| !id.is_empty())
             .map(|id| Cover::Asset(id.to_string()))
@@ -54,19 +62,12 @@ impl Cover {
         match self {
             Cover::Gradient(index) => format!("gradient:{index}"),
             Cover::Asset(id) => format!("asset:{id}"),
-        }
-    }
-
-    /// O próximo gradiente (de uma capa com imagem, o primeiro).
-    pub(crate) fn next_gradient(&self) -> Cover {
-        match self {
-            Cover::Gradient(index) => Cover::Gradient((index + 1) % GRADIENTS.len()),
-            Cover::Asset(_) => Cover::Gradient(0),
+            Cover::Unsplash(photo) => format!("unsplash:{}", photo.encode()),
         }
     }
 }
 
-fn gradient(index: usize) -> Background {
+pub(crate) fn gradient(index: usize) -> Background {
     let (from, to) = GRADIENTS[index % GRADIENTS.len()];
     let hsla = |value: u32| -> Hsla { color(value) };
     linear_gradient(
@@ -93,6 +94,43 @@ fn chip(
         .cursor_pointer()
         .text_color(color(TEXT_MUTED))
         .hover(|style| style.bg(color(BG_HOVER)).text_color(color(TEXT_PRIMARY)))
+}
+
+/// "Foto de Fulana no Unsplash", com links, no canto da capa.
+fn cover_credit(photo: &CoverPhoto) -> AnyElement {
+    let link = |id: &'static str, label: String, url: String| {
+        div()
+            .id(id)
+            .test_support()
+            .cursor_pointer()
+            .underline()
+            .on_click(move |_, _, cx| cx.open_url(&url))
+            .child(label)
+    };
+    gpui_kit::component::h_flex()
+        .absolute()
+        .left(px(16.))
+        .bottom(px(12.))
+        .gap_1()
+        .px_2()
+        .py_0p5()
+        .rounded_md()
+        .bg(color(BG_ELEVATED).opacity(0.75))
+        .text_xs()
+        .text_color(color(TEXT_SECONDARY))
+        .child("Foto de")
+        .child(link(
+            "cover-author",
+            photo.author.clone(),
+            photo.author_url.clone(),
+        ))
+        .child("no")
+        .child(link(
+            "cover-unsplash",
+            "Unsplash".into(),
+            unsplash::HOME_PAGE.into(),
+        ))
+        .into_any_element()
 }
 
 impl Workspace {
@@ -123,6 +161,7 @@ impl Workspace {
                 open.editor
                     .update(cx, |editor, cx| editor.refresh_chrome(cx));
             }
+            self.load_cover_image(id, cx);
             self.changed(cx);
         }
     }
@@ -181,8 +220,20 @@ impl Workspace {
                 .object_fit(ObjectFit::Cover)
                 .with_fallback(|| div().size_full().bg(gradient(0)).into_any_element())
                 .into_any_element(),
+            Cover::Unsplash(photo) => match self.covers.images.get(&photo.image_url) {
+                Some(CoverImage::Ready(image)) => img(image.clone())
+                    .size_full()
+                    .object_fit(ObjectFit::Cover)
+                    .with_fallback(|| div().size_full().bg(gradient(0)).into_any_element())
+                    .into_any_element(),
+                Some(CoverImage::Failed) => div().size_full().bg(gradient(0)).into_any_element(),
+                _ => div().size_full().bg(color(BG_ELEVATED)).into_any_element(),
+            },
         };
-        let next = cover.next_gradient();
+        let credit = match &cover {
+            Cover::Unsplash(photo) => Some(cover_credit(photo)),
+            _ => None,
+        };
         Some(
             div()
                 .id("page-cover")
@@ -194,6 +245,7 @@ impl Workspace {
                 .flex_none()
                 .overflow_hidden()
                 .child(background)
+                .children(credit)
                 .child(
                     gpui_kit::component::h_flex()
                         .absolute()
@@ -206,22 +258,16 @@ impl Workspace {
                         .opacity(0.)
                         .group_hover("cover", |style| style.opacity(1.))
                         .child(
-                            chip("cover-next")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.set_page_cover(id, Some(next.clone()), cx)
+                            chip("cover-change")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.open_cover_picker(PickerTab::Gallery, cx)
                                 }))
-                                .child("Trocar gradiente"),
-                        )
-                        .child(
-                            chip("cover-image")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.pick_cover_image(id, window, cx)
-                                }))
-                                .child("Imagem…"),
+                                .child("Trocar capa"),
                         )
                         .child(
                             chip("cover-remove")
                                 .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.covers.open = None;
                                     this.set_page_cover(id, None, cx)
                                 }))
                                 .child("Remover"),
@@ -257,7 +303,8 @@ impl Workspace {
                 this.child(
                     chip("add-cover")
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_page_cover(id, Some(Cover::Gradient(0)), cx)
+                            this.set_page_cover(id, Some(Cover::Gradient(0)), cx);
+                            this.open_cover_picker(PickerTab::Gallery, cx);
                         }))
                         .child("▭ Adicionar capa"),
                 )
@@ -337,7 +384,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn covers_parse_and_cycle() {
+    fn covers_parse_and_encode() {
         assert_eq!(Cover::parse("gradient:2"), Some(Cover::Gradient(2)));
         assert_eq!(
             Cover::parse("gradient:99"),
@@ -349,10 +396,13 @@ mod tests {
         );
         assert_eq!(Cover::parse("asset:"), None);
         assert_eq!(Cover::parse("lixo"), None);
-        assert_eq!(
-            Cover::Gradient(GRADIENTS.len() - 1).next_gradient(),
-            Cover::Gradient(0)
-        );
+        let photo = Cover::Unsplash(CoverPhoto {
+            image_url: "https://images.unsplash.com/photo-1?ixid=a".into(),
+            author: "Ana Lima".into(),
+            author_url: "https://unsplash.com/@ana".into(),
+        });
+        assert_eq!(Cover::parse(&photo.encode()), Some(photo));
+        assert_eq!(Cover::parse("unsplash:https://example.com/a\nA\nB"), None);
         assert_eq!(Cover::Asset("x".into()).encode(), "asset:x");
     }
 }

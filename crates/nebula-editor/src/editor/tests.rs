@@ -1078,3 +1078,192 @@ async fn long_code_blocks_start_collapsed(cx: &mut TestAppContext) {
     assert!(open > px(total as f32 * CODE_LINE_HEIGHT), "{open:?}");
     assert!(editor.read_with(cx, |editor, _| !editor.expanded_code.is_empty()));
 }
+
+#[gpui_kit::test]
+async fn ai_answers_replace_the_selection_or_go_below(cx: &mut TestAppContext) {
+    let doc = PageDoc::with_blocks(&[
+        (BlockKind::Paragraph, 0, "um texto ruim aqui"),
+        (BlockKind::Code, 0, "let x = 1"),
+    ]);
+    let (window, editor) = open(cx, doc);
+    let asked: std::rc::Rc<std::cell::RefCell<Vec<AiTarget>>> = Default::default();
+    let _subscription = cx.update({
+        let asked = asked.clone();
+        let editor = editor.clone();
+        move |cx| {
+            cx.subscribe(&editor, move |_, event, _| {
+                if let EditorEvent::AskAi(target) = event {
+                    asked.borrow_mut().push(target.clone());
+                }
+            })
+        }
+    });
+    let ids: Vec<BlockId> = editor.read_with(cx, |editor, _| {
+        editor.doc().blocks().iter().map(|b| b.id).collect()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.selection = Some((ids[0], 3..13));
+            editor.ask_ai_about_selection(cx);
+            editor.ask_ai_about_code(ids[1], cx);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let targets = asked.borrow().clone();
+    assert_eq!(targets[0].text, "texto ruim");
+    assert!(targets[1].code && targets[1].text.contains("```"));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert!(editor.apply_ai(
+                &targets[0],
+                "texto **bom**",
+                AiPlacement::Replace,
+                window,
+                cx
+            ));
+            // O trecho não está mais lá: não troca nada.
+            assert!(!editor.apply_ai(&targets[0], "x", AiPlacement::Replace, window, cx));
+            let code = "```rust\nlet x = 2;\n```";
+            assert!(editor.apply_ai(&targets[1], code, AiPlacement::Replace, window, cx));
+            assert!(editor.apply_ai(
+                &targets[1],
+                "# Título\n\n- item",
+                AiPlacement::Below,
+                window,
+                cx
+            ));
+        });
+    })
+    .unwrap();
+    assert_eq!(
+        blocks(cx, &editor),
+        [
+            p("um texto bom aqui"),
+            (BlockKind::Code, 0, "let x = 2;".into()),
+            (BlockKind::Heading1, 0, "Título".into()),
+            (BlockKind::Bullet, 0, "item".into()),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+async fn the_slash_menu_creates_a_diagram_that_is_drawn(cx: &mut TestAppContext) {
+    let (window, editor) = open(cx, PageDoc::new());
+    type_keys(cx, window, &["/", "diagr", "[enter]"]);
+    let block = editor.read_with(cx, |editor, _| editor.doc().blocks()[0].clone());
+    assert_eq!(
+        (block.kind, block.lang.as_str()),
+        (BlockKind::Code, "mermaid")
+    );
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("diagram", 0usize)).bounds().size.height > px(60.));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn edits_from_another_device_appear_in_the_open_page(cx: &mut TestAppContext) {
+    let doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "base")]);
+    let mut other = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+    let id = other.blocks()[0].id;
+    other
+        .insert_after(id, BlockKind::Paragraph, "de lá")
+        .unwrap();
+    let (window, editor) = open(cx, doc);
+    type_keys(cx, window, &["daqui "]);
+    cx.update_window(window.into(), |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            assert!(editor.merge(&other.snapshot(), window, cx).unwrap().changed);
+        });
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(blocks(cx, &editor), [p("daqui base"), p("de lá")]);
+    type_keys(cx, window, &["e mais "]);
+    assert_eq!(blocks(cx, &editor)[0], p("daqui e mais base"));
+}
+
+#[gpui_kit::test]
+async fn the_outline_follows_the_headings_and_leads_to_them(cx: &mut TestAppContext) {
+    let mut content = vec![(BlockKind::Toc, 0, ""), (BlockKind::Heading2, 0, "Um")];
+    content.extend([(BlockKind::Paragraph, 0, "texto"); 60]);
+    content.push((BlockKind::Heading3, 0, "Dois"));
+    content.extend([(BlockKind::Paragraph, 0, "fim"); 60]);
+    let (window, editor) = open(cx, PageDoc::with_blocks(&content));
+    let height = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.find(("toc", 0usize)).bounds().size.height
+        })
+        .unwrap()
+    };
+    let before = height(cx);
+    // Um título novo entra no sumário, e a linha dele cresce.
+    editor.update(cx, |editor, _| {
+        let id = editor.doc().blocks()[2].id;
+        editor.doc_mut().set_kind(id, BlockKind::Heading2).unwrap();
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        editor.update(cx, |editor, cx| editor.sync(window, cx));
+    })
+    .unwrap();
+    assert!(height(cx) > before);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click(("toc-item", 2usize), cx);
+        window.render_frame(cx);
+        assert!(window.find(("block", 62usize)).visible());
+    })
+    .unwrap();
+    editor.read_with(cx, |editor, _| {
+        let id = editor.doc().blocks()[62].id;
+        assert_eq!(editor.focused_block(), Some(id));
+    });
+}
+
+#[gpui_kit::test]
+async fn checklists_show_their_progress(cx: &mut TestAppContext) {
+    let (window, editor) = open(cx, PageDoc::new());
+    type_keys(cx, window, &["[] ", "um"]);
+    editor.read_with(cx, |editor, _| assert!(editor.progress.is_empty()));
+    type_keys(cx, window, &["[enter]", "dois", "[enter]", "três"]);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("todo", 1usize), cx);
+        window.render_frame(cx);
+        assert!(window.find(("todo-progress", 0usize)).visible());
+    })
+    .unwrap();
+    editor.read_with(cx, |editor, _| {
+        let id = editor.doc().blocks()[0].id;
+        assert_eq!(editor.progress.get(&id), Some(&(1, 3)));
+        assert_eq!(editor.progress.len(), 1);
+    });
+}
+
+#[gpui_kit::test]
+async fn callouts_have_types(cx: &mut TestAppContext) {
+    let (window, editor) = open(cx, PageDoc::new());
+    let tone = |cx: &mut TestAppContext| {
+        editor.read_with(cx, |editor, _| {
+            let block = editor.doc().blocks()[0].clone();
+            (block.kind, block.tone)
+        })
+    };
+    type_keys(cx, window, &["/", "aviso", "[enter]"]);
+    assert_eq!(tone(cx), (BlockKind::Callout, nebula_model::Tone::Warning));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("callout-tone", 0usize), cx);
+        window.render_frame(cx);
+        window.click(("tone-item", 4usize), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert_eq!(tone(cx), (BlockKind::Callout, nebula_model::Tone::Danger));
+}

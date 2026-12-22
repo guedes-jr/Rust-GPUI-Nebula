@@ -80,7 +80,17 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
     // Toggles abertos (nível de cada um).
     let mut toggles: Vec<u8> = Vec::new();
 
-    for block in blocks {
+    // Só páginas com sumário precisam de âncoras nos títulos.
+    let anchored = blocks.iter().any(|block| block.kind == BlockKind::Toc);
+    let anchor = |index: usize| {
+        if anchored {
+            format!(" id=\"secao-{index}\"")
+        } else {
+            String::new()
+        }
+    };
+
+    for (index, block) in blocks.iter().enumerate() {
         // Sair de um toggle: fecha as listas de dentro dele e o <details>.
         while toggles.last().is_some_and(|level| *level >= block.indent) {
             close_lists(&mut out, &mut open, 0);
@@ -128,12 +138,23 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
         }
         let html = match block.kind {
             BlockKind::Paragraph => format!("<p>{text}</p>"),
-            BlockKind::Heading1 => format!("<h1>{text}</h1>"),
-            BlockKind::Heading2 => format!("<h2>{text}</h2>"),
-            BlockKind::Heading3 => format!("<h3>{text}</h3>"),
+            BlockKind::Heading1 => format!("<h1{}>{text}</h1>", anchor(index)),
+            BlockKind::Heading2 => format!("<h2{}>{text}</h2>", anchor(index)),
+            BlockKind::Heading3 => format!("<h3{}>{text}</h3>", anchor(index)),
             BlockKind::Quote => format!("<blockquote>{text}</blockquote>"),
             BlockKind::Callout => {
-                format!("<aside class=\"callout\"><span>💡</span><div>{text}</div></aside>")
+                format!(
+                    "<aside class=\"callout {}\"><span>{}</span><div>{text}</div></aside>",
+                    block.tone.as_str(),
+                    block.tone.icon()
+                )
+            }
+            BlockKind::Code
+                if block.lang == nebula_diagram::LANGUAGE
+                    && let Ok(diagram) =
+                        nebula_diagram::render(&block.text, nebula_diagram::Palette::Light) =>
+            {
+                format!("<figure class=\"image\">{}</figure>", diagram.svg)
             }
             BlockKind::Code => format!(
                 "<figure class=\"code\"><figcaption>{}</figcaption><pre><code class=\"language-{}\">{}</code></pre></figure>",
@@ -150,6 +171,7 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
                 escape(&block.text)
             ),
             BlockKind::Divider => "<hr>".into(),
+            BlockKind::Toc => toc(blocks),
             BlockKind::Image => format!(
                 "<figure class=\"image\" style=\"width:{:.0}%;{}\"><img src=\"{}\" alt=\"{}\">{}</figure>",
                 block.width * 100.,
@@ -213,6 +235,23 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
     out
 }
 
+/// O sumário, com links para as âncoras dos títulos.
+fn toc(blocks: &[Block]) -> String {
+    let items: String = blocks
+        .iter()
+        .enumerate()
+        .filter(|(_, block)| block.kind.is_heading() && !block.text.trim().is_empty())
+        .map(|(index, block)| {
+            format!(
+                "<li class=\"{}\"><a href=\"#secao-{index}\">{}</a></li>",
+                block.kind.as_str(),
+                escape(&block.text)
+            )
+        })
+        .collect();
+    format!("<nav class=\"toc\"><ul>{items}</ul></nav>")
+}
+
 /// Fecha as listas abertas até sobrarem `keep`. A tag de fechamento leva só o
 /// nome (`ul class="tasks"` fecha com `</ul>`).
 fn close_lists(out: &mut String, open: &mut Vec<(&'static str, u8)>, keep: usize) {
@@ -247,6 +286,14 @@ pre code { background: none; color: #1f2230; padding: 0; font-size: 13px; line-h
 blockquote { margin: .6em 0; padding: .1em 0 .1em 14px; border-left: 3px solid #8B5CF6; color: #4b4b58; }
 aside.callout { display: flex; gap: 12px; margin: .8em 0; padding: 12px 16px;
   border: 1px solid #ececf1; border-radius: 8px; background: #f8f7fc; }
+aside.callout.info { background: #eef4ff; border-color: #c5d8fb; }
+aside.callout.tip { background: #ecfaf1; border-color: #bce8cd; }
+aside.callout.warning { background: #fff7e8; border-color: #f7dca6; }
+aside.callout.danger { background: #fdeeee; border-color: #f5c2c2; }
+nav.toc { margin: 1em 0; padding-left: 14px; border-left: 2px solid #e4e4ea; font-size: 14px; }
+nav.toc ul { list-style: none; margin: 0; padding: 0; }
+nav.toc li.h2 { padding-left: 1.2em; }
+nav.toc li.h3 { padding-left: 2.4em; }
 hr { border: none; border-top: 1px solid #e4e4ea; margin: 1.4em 0; }
 ul.tasks { list-style: none; padding-left: 1.2em; }
 figure.image { margin: 1em auto; }

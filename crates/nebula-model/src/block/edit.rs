@@ -60,7 +60,7 @@ impl PageDoc {
     pub fn set_kind(&mut self, id: BlockId, kind: BlockKind) -> DocResult<()> {
         let (_, map) = self.map_of(id)?;
         map.insert("kind", kind.as_str())?;
-        if kind == BlockKind::Divider {
+        if matches!(kind, BlockKind::Divider | BlockKind::Toc) {
             Self::text_of(&map)?.delete_utf8(0, Self::text_of(&map)?.len_utf8())?;
         }
         self.commit();
@@ -120,6 +120,14 @@ impl PageDoc {
     pub fn set_align(&mut self, id: BlockId, align: Align) -> DocResult<()> {
         let (_, map) = self.map_of(id)?;
         map.insert("align", align.as_str())?;
+        self.commit();
+        Ok(())
+    }
+
+    /// Tipo de um destaque.
+    pub fn set_tone(&mut self, id: BlockId, tone: Tone) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("tone", tone.as_str())?;
         self.commit();
         Ok(())
     }

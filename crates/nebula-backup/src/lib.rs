@@ -10,7 +10,10 @@
 pub mod drive;
 pub mod local;
 
-pub use local::{BackupFile, backup_dir, create_backup, list_backups};
+pub use local::{
+    BackupFile, backup_dir, create_backup, list_backups, list_safety_copies, restore_backup,
+    set_aside,
+};
 
 /// Quantos backups guardar, no disco e no Drive.
 pub const KEEP_BACKUPS: usize = 5;

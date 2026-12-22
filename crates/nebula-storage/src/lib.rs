@@ -5,11 +5,15 @@
 //! ficam em [`AssetLibrary`], numa pasta ao lado do arquivo.
 
 mod assets;
+mod history;
 mod migrations;
 mod search;
+mod sync;
 
 pub use assets::{Asset, AssetLibrary, MAX_ASSET_SIZE, THUMBNAIL_SIZE, is_image_name};
+pub use history::{MAX_VERSIONS, PageVersion};
 pub use search::{MATCH_END, MATCH_START, SearchHit, SearchQuery};
+pub use sync::{PageShare, SyncRecord};
 
 use migrations::MIGRATIONS;
 
@@ -180,9 +184,15 @@ impl Store {
                     .collect::<rusqlite::Result<_>>()?
             };
             let mut delete = tx.prepare_cached("DELETE FROM pages WHERE id = ?1")?;
+            // A sincronização exclui também nos outros dispositivos.
+            let mut bury = tx.prepare_cached(
+                "INSERT INTO deleted_pages (page_id, deleted_at) VALUES (?1, ?2)
+                 ON CONFLICT (page_id) DO NOTHING",
+            )?;
             for id in ids {
                 if tree.get(PageId::from_bytes(id)).is_none() {
                     delete.execute([id])?;
+                    bury.execute(params![id, nebula_model::now_millis()])?;
                 }
             }
         }

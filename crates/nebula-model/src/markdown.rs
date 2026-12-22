@@ -2,12 +2,13 @@
 //! na Fase 6, importar e exportar arquivos).
 //!
 //! Cobre o que os blocos representam: títulos 1–3, listas (com indentação de
-//! dois espaços por nível), tarefas, citações, destaques (`> 💡`), código
+//! dois espaços por nível), tarefas, citações, destaques (`> 💡` e os alertas do
+//! GitHub, `> [!TIP]`), sumário (`[TOC]`), código
 //! cercado por ```` ``` ```` com linguagem, divisórias e, no texto, `**`, `*`,
 //! `` ` ``, `~~` e `[texto](url)`.
 
 use crate::{
-    block::{Block, BlockKind, MAX_INDENT},
+    block::{Block, BlockKind, MAX_INDENT, Tone},
     marks::{Marks, Span},
 };
 
@@ -20,6 +21,8 @@ pub struct ParsedBlock {
     pub spans: Vec<Span>,
     pub checked: bool,
     pub lang: String,
+    /// Destaque: dica, aviso…
+    pub tone: Tone,
     /// Imagem ou anexo apontando para `assets/<id>`.
     pub asset: String,
     pub file_name: String,
@@ -46,6 +49,7 @@ impl ParsedBlock {
             spans,
             checked: false,
             lang: String::new(),
+            tone: Tone::Note,
             asset: String::new(),
             file_name: String::new(),
             filename: String::new(),
@@ -91,7 +95,10 @@ pub fn to_markdown(blocks: &[Block]) -> String {
                 format!("{pad}- [{}] {text}", if block.checked { "x" } else { " " })
             }
             BlockKind::Quote => quote(&text, ""),
-            BlockKind::Callout => quote(&text, "💡 "),
+            BlockKind::Callout => match alert(block.tone) {
+                Some(alert) => quote(&format!("[!{alert}]\n{text}"), ""),
+                None => quote(&text, "💡 "),
+            },
             BlockKind::Code => {
                 let title = if block.filename.is_empty() {
                     String::new()
@@ -101,6 +108,7 @@ pub fn to_markdown(blocks: &[Block]) -> String {
                 format!("```{}{title}\n{}\n```", block.lang, block.text)
             }
             BlockKind::Divider => "---".into(),
+            BlockKind::Toc => "[TOC]".into(),
             BlockKind::Image => format!("![{}]({ASSETS_PREFIX}{})", block.text, block.asset),
             BlockKind::File => format!("[{}]({ASSETS_PREFIX}{})", block.file_name, block.asset),
             BlockKind::Table => table_markdown(&block.cells),
@@ -114,6 +122,11 @@ pub fn to_markdown(blocks: &[Block]) -> String {
         };
         if block.kind != BlockKind::Numbered {
             counters.truncate(level);
+        }
+        // Sem a linha vazia, duas citações seguidas viram uma só.
+        let quoted = matches!(block.kind, BlockKind::Quote | BlockKind::Callout);
+        if quoted && out.last().is_some_and(|last| last.starts_with('>')) {
+            out.push(String::new());
         }
         out.push(line);
     }
@@ -176,6 +189,29 @@ fn table_cells(line: &str) -> Vec<String> {
     }
     cells.push(current.trim().to_string());
     cells
+}
+
+/// O alerta do GitHub que corresponde a um tipo de destaque.
+fn alert(tone: Tone) -> Option<&'static str> {
+    match tone {
+        Tone::Note => None,
+        Tone::Info => Some("NOTE"),
+        Tone::Tip => Some("TIP"),
+        Tone::Warning => Some("WARNING"),
+        Tone::Danger => Some("CAUTION"),
+    }
+}
+
+/// O tipo de um destaque pela primeira linha da citação: `[!TIP]`.
+fn alert_tone(line: &str) -> Option<Tone> {
+    let name = line.trim().strip_prefix("[!")?.strip_suffix(']')?;
+    match name.to_ascii_uppercase().as_str() {
+        "NOTE" | "INFO" | "IMPORTANT" => Some(Tone::Info),
+        "TIP" => Some(Tone::Tip),
+        "WARNING" => Some(Tone::Warning),
+        "CAUTION" | "DANGER" => Some(Tone::Danger),
+        _ => None,
+    }
 }
 
 fn quote(text: &str, prefix: &str) -> String {
@@ -298,6 +334,7 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 spans: Vec::new(),
                 checked: false,
                 lang: crate::code::normalize_language(lang).to_string(),
+                tone: Tone::Note,
                 asset: String::new(),
                 file_name: String::new(),
                 filename,
@@ -327,6 +364,11 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
             continue;
         }
 
+        if matches!(trimmed, "[TOC]" | "[toc]" | "[[_TOC_]]") {
+            blocks.push(ParsedBlock::new(BlockKind::Toc, 0, ""));
+            continue;
+        }
+
         if let Some(rest) = trimmed.strip_prefix('>') {
             // Citações seguidas viram um bloco só, com quebras de linha.
             let mut quoted = vec![rest.strip_prefix(' ').unwrap_or(rest).to_string()];
@@ -334,10 +376,21 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 let Some(more) = next.strip_prefix('>') else {
                     break;
                 };
+                // Um alerta começa outro bloco.
+                if alert_tone(more).is_some() {
+                    break;
+                }
                 quoted.push(more.strip_prefix(' ').unwrap_or(more).to_string());
                 lines.next();
             }
             let joined = quoted.join("\n");
+            let (first, rest) = joined.split_once('\n').unwrap_or((&joined, ""));
+            if let Some(tone) = alert_tone(first) {
+                let mut block = ParsedBlock::new(BlockKind::Callout, 0, rest);
+                block.tone = tone;
+                blocks.push(block);
+                continue;
+            }
             let (kind, body) = match joined.strip_prefix("💡") {
                 Some(body) => (BlockKind::Callout, body.trim_start().to_string()),
                 None => (BlockKind::Quote, joined),
@@ -439,6 +492,7 @@ pub fn parse_pasted(text: &str) -> Vec<ParsedBlock> {
             text: code.to_string(),
             spans: Vec::new(),
             checked: false,
+            tone: Tone::Note,
             lang: lang.to_string(),
             asset: String::new(),
             file_name: String::new(),
@@ -635,6 +689,28 @@ mod tests {
         assert_eq!(blocks[0].kind, BlockKind::Callout);
         assert_eq!(blocks[0].text, "Atenção ao cache");
         assert!(blocks[0].spans[0].marks.bold);
+    }
+
+    #[test]
+    fn alerts_and_the_outline_survive_markdown() {
+        let source =
+            "[TOC]\n> [!TIP]\n> use **cache**\n> sempre\n> [!CAUTION]\n> apaga tudo\n\n> 💡 nota";
+        let blocks = parse_markdown(source);
+        let found: Vec<_> = blocks
+            .iter()
+            .map(|block| (block.kind, block.tone, block.text.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (BlockKind::Toc, Tone::Note, ""),
+                (BlockKind::Callout, Tone::Tip, "use cache\nsempre"),
+                (BlockKind::Callout, Tone::Danger, "apaga tudo"),
+                (BlockKind::Callout, Tone::Note, "nota"),
+            ]
+        );
+        let doc = crate::PageDoc::from_parsed(&blocks);
+        assert_eq!(parse_markdown(&to_markdown(&doc.blocks())), blocks);
     }
 
     #[test]
