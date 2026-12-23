@@ -964,6 +964,41 @@ async fn arrow_down_at_the_end_of_a_last_code_block_adds_a_paragraph(cx: &mut Te
 }
 
 #[gpui_kit::test]
+async fn clicking_below_the_last_block_continues_the_page(cx: &mut TestAppContext) {
+    let click_below = |cx: &mut TestAppContext, window: WindowHandle<Root>| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            // Bem abaixo do conteúdo, numa janela de 900 x 700.
+            window.click_at("page-editor", gpui_kit::point(px(400.), px(650.)), cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    // Depois de um código, abre um parágrafo; clicar de novo não cria outro.
+    let (window, editor) = open(cx, PageDoc::with_blocks(&[(BlockKind::Code, 0, "a\nb")]));
+    click_below(cx, window);
+    click_below(cx, window);
+    type_keys(cx, window, &["depois"]);
+    assert_eq!(
+        blocks(cx, &editor),
+        [(BlockKind::Code, 0, "a\nb".into()), p("depois")]
+    );
+    // Depois de um texto, continua nele.
+    let (window, editor) = open(cx, PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, "oi")]));
+    click_below(cx, window);
+    type_keys(cx, window, &["!"]);
+    assert_eq!(blocks(cx, &editor), [p("oi!")]);
+    // Clicar dentro do código não cria nada.
+    let (window, editor) = open(cx, PageDoc::with_blocks(&[(BlockKind::Code, 0, "a\nb")]));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click(("block", 0usize), cx);
+    })
+    .unwrap();
+    assert_eq!(blocks(cx, &editor).len(), 1);
+}
+
+#[gpui_kit::test]
 async fn pasting_code_detects_the_language(cx: &mut TestAppContext) {
     let (window, editor) = open(cx, PageDoc::new());
     type_keys(cx, window, &["```"]);

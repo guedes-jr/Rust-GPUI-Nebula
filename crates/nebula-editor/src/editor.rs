@@ -354,6 +354,40 @@ impl PageEditor {
         }
     }
 
+    /// Clique abaixo do último bloco: continua o texto dele ou, depois de um
+    /// bloco de onde não se sai com Enter (código, tabela, imagem, colunas…),
+    /// abre um parágrafo novo.
+    fn continue_at_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let hidden = self.hidden_rows();
+        let last = self
+            .rows
+            .iter()
+            .zip(hidden)
+            .rev()
+            .find(|(_, hidden)| !hidden);
+        let continues = last.is_some_and(|(row, _)| {
+            row.block.kind.has_text()
+                && !matches!(
+                    row.block.kind,
+                    BlockKind::Code | BlockKind::Image | BlockKind::Callout
+                )
+                && row.block.column.is_none()
+        });
+        if let Some((row, _)) = last.filter(|_| continues) {
+            let id = row.block.id;
+            self.focus_block(id, None, window, cx);
+            return;
+        }
+        self.doc.checkpoint();
+        let end = self.doc.len();
+        if let Ok(new) = self.doc.insert_block(end, BlockKind::Paragraph, 0, "") {
+            self.doc.checkpoint();
+            self.sync(window, cx);
+            self.focus_block(new, Some(0), window, cx);
+            self.changed(cx);
+        }
+    }
+
     /// Foca o fim do último bloco de texto.
     pub fn focus_end(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let last = self.text_rows().last().map(|row| row.block.id);

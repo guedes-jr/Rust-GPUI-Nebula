@@ -369,6 +369,10 @@ fn page_list(label: &'static str, pages: Vec<AnyElement>) -> impl IntoElement {
                 .pb_1()
                 .child(label),
         )
+        // Clicar na lista não é clicar no espaço vazio abaixo do texto.
+        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+            cx.stop_propagation()
+        })
         .children(pages)
     })
 }

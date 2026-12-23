@@ -1,5 +1,10 @@
 # Novidades
 
+## 0.1.6 — 23/12/2026
+
+**Corrigido**
+- Clicar no espaço vazio abaixo do último bloco abre uma linha nova depois de um código, uma tabela ou uma imagem
+
 ## 0.1.5 — 23/12/2026
 
 **Novo**

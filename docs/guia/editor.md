@@ -11,6 +11,7 @@ Cada parágrafo, título, imagem ou código é um bloco.
 | Criar uma lista | `-` e espaço, ou `1.` e espaço |
 | Criar um checklist | `[]` e espaço, ou `/checklist`; `Enter` cria o próximo item |
 | Criar um bloco de código | Três crases |
+| Escrever depois de um código, tabela ou imagem | Clique no espaço vazio abaixo, ou `⌘Enter` (`Ctrl+Enter`) dentro do código |
 | Mover um bloco | Arraste a alça ⋮⋮ à esquerda dele |
 | Pôr dois blocos lado a lado | Arraste um para a borda do outro |
 | Selecionar o bloco | `Esc` |

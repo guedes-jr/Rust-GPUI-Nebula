@@ -590,6 +590,20 @@ impl Render for PageEditor {
                 MouseButton::Left,
                 cx.listener(|this, _: &MouseUpEvent, _, _| this.drag_select = None),
             )
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    // O item 0 da lista é o topo da página.
+                    let last = this.list_state.bounds_for_item(this.rows.len());
+                    if !event.modifiers.shift
+                        && last.is_some_and(|last| event.position.y > last.bottom())
+                    {
+                        // Sem isto o foco iria para a página, não para o texto.
+                        window.prevent_default();
+                        this.continue_at_end(window, cx);
+                    }
+                }),
+            )
             .key_context(if self.block_selection.is_some() {
                 // Mais fundo que o Root: Tab indenta em vez de passar o foco.
                 concat!("PageEditor", " ", "BlockSelection")
