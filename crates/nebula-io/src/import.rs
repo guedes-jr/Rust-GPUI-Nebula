@@ -4,7 +4,8 @@
 //! - O título vem do primeiro `# Título` do arquivo ou do nome dele. Do Notion,
 //!   tira o id que vem no fim dos nomes ("Guia 1a2b…").
 //! - Uma pasta com o mesmo nome de um `.md` guarda as subpáginas dele (é assim
-//!   que o Notion exporta); outras pastas viram páginas com as de dentro.
+//!   que o Notion exporta, com ou sem o id no nome da pasta); outras pastas
+//!   viram páginas com as de dentro.
 //! - Imagens e anexos com caminho relativo vão para a biblioteca de assets.
 //! - Links para outros `.md` importados viram links entre páginas.
 //! - `<aside>` do Notion vira destaque. Tabelas do Notion (CSV) viram páginas
@@ -112,8 +113,40 @@ fn stem(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-/// Lê a pasta em nós de página.
-fn read_dir(dir: &Path) -> Result<Vec<Node>> {
+/// A pasta com as subpáginas de `file`: a de mesmo nome ou, nos exports em que
+/// só o arquivo leva o id ("Guia 1a2b….md" e "Guia/"), a do título. Se há
+/// páginas de mesmo título ao lado, é a que tem links para dentro da pasta.
+fn subpages_dir(file: &Path, siblings: &[PathBuf]) -> Option<PathBuf> {
+    let exact = file.with_extension("");
+    if exact.is_dir() {
+        return Some(exact);
+    }
+    let name = stem(file);
+    let title = notion_title(&name);
+    if title == name {
+        return None;
+    }
+    let folder = file.with_file_name(&title);
+    if !folder.is_dir() {
+        return None;
+    }
+    let same: Vec<&PathBuf> = siblings
+        .iter()
+        .filter(|other| is_markdown(other) && notion_title(&stem(other)) == title)
+        .collect();
+    let links_inside = |path: &Path| {
+        fs::read_to_string(path)
+            .is_ok_and(|text| percent_decode(&text).contains(&format!("]({title}/")))
+    };
+    let owner = match same.as_slice() {
+        [] | [_] => return Some(folder),
+        [first, ..] => same.iter().find(|path| links_inside(path)).unwrap_or(first),
+    };
+    (owner.as_path() == file).then_some(folder)
+}
+
+/// O que há na pasta, em ordem, sem os arquivos ocultos.
+fn visible_entries(dir: &Path) -> Result<Vec<PathBuf>> {
     let mut entries: Vec<PathBuf> = fs::read_dir(dir)
         .with_context(|| format!("lendo {}", dir.display()))?
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -124,16 +157,23 @@ fn read_dir(dir: &Path) -> Result<Vec<Node>> {
         })
         .collect();
     entries.sort();
+    Ok(entries)
+}
 
+/// Lê a pasta em nós de página.
+fn read_dir(dir: &Path) -> Result<Vec<Node>> {
+    let entries = visible_entries(dir)?;
     let files: Vec<&PathBuf> = entries.iter().filter(|path| is_markdown(path)).collect();
     let mut nodes = Vec::new();
+    let mut used = Vec::new();
     for file in &files {
-        // A pasta de mesmo nome guarda as subpáginas (padrão do Notion).
-        let folder = file.with_extension("");
-        let children = if folder.is_dir() {
-            read_dir(&folder)?
-        } else {
-            Vec::new()
+        let children = match subpages_dir(file, &entries) {
+            Some(folder) => {
+                let children = read_dir(&folder)?;
+                used.push(folder);
+                children
+            }
+            None => Vec::new(),
         };
         nodes.push(Node {
             title: notion_title(&stem(file)),
@@ -143,8 +183,7 @@ fn read_dir(dir: &Path) -> Result<Vec<Node>> {
     }
     for path in &entries {
         if path.is_dir() {
-            let has_page = files.iter().any(|file| file.with_extension("") == *path);
-            if !has_page {
+            if !used.contains(path) {
                 let children = read_dir(path)?;
                 if !children.is_empty() {
                     nodes.push(Node {
@@ -175,14 +214,33 @@ fn read_dir(dir: &Path) -> Result<Vec<Node>> {
     Ok(nodes)
 }
 
-/// Converte os `<aside>` do Notion em citações com 💡 (destaques).
+/// A primeira linha de um `<aside>` como a de um destaque: o ícone do Notion
+/// escolhe o tipo, e um que o Nebula não tem continua no texto.
+fn callout_start(line: &str) -> String {
+    for (icon, alert) in [("⚠️", "WARNING"), ("🚨", "CAUTION"), ("ℹ️", "NOTE")] {
+        if let Some(rest) = line.strip_prefix(icon) {
+            return format!("> [!{alert}]\n> {}", rest.trim_start());
+        }
+    }
+    if line.starts_with('💡') {
+        format!("> {line}")
+    } else {
+        format!("> 💡 {line}")
+    }
+}
+
+/// Converte os `<aside>` do Notion em destaques.
 fn notion_asides(text: &str) -> String {
     let mut out = Vec::new();
     let mut inside = false;
+    let mut first = false;
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed == "<aside>" {
             inside = true;
+            first = true;
+            // Separa de uma citação ou destaque logo acima.
+            out.push(String::new());
             continue;
         }
         if trimmed == "</aside>" {
@@ -191,13 +249,79 @@ fn notion_asides(text: &str) -> String {
         }
         if inside {
             if !trimmed.is_empty() {
-                out.push(format!("> {trimmed}"));
+                out.push(if std::mem::take(&mut first) {
+                    callout_start(trimmed)
+                } else {
+                    format!("> {trimmed}")
+                });
             }
         } else {
             out.push(line.to_string());
         }
     }
     out.join("\n")
+}
+
+/// Conserta links que o Notion exporta de um jeito estranho: um e-mail dentro
+/// de código vira `[a@b](mailto:a@b)`, e um link sem texto vira `[](url)`.
+fn notion_links(text: &str) -> String {
+    let mut in_code = false;
+    let mut out = Vec::new();
+    for line in text.lines() {
+        if line.trim_start().starts_with("```") {
+            in_code = !in_code;
+            out.push(line.to_string());
+        } else if in_code {
+            out.push(plain_emails(line));
+        } else {
+            out.push(named_links(line));
+        }
+    }
+    out.join("\n")
+}
+
+fn plain_emails(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(middle) = rest.find("](mailto:") {
+        let after = &rest[middle + "](mailto:".len()..];
+        let (Some(start), Some(end)) = (rest[..middle].rfind('['), after.find(')')) else {
+            break;
+        };
+        let email = &rest[start + 1..middle];
+        if email == &after[..end] {
+            out.push_str(&rest[..start]);
+            out.push_str(email);
+        } else {
+            out.push_str(&rest[..middle + "](mailto:".len() + end + 1]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn named_links(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find("[](") {
+        let after = &rest[start + 3..];
+        let Some(end) = after.find(')') else {
+            break;
+        };
+        let url = &after[..end];
+        out.push_str(&rest[..start]);
+        // `![](…)` é uma imagem sem legenda.
+        let label = if rest[..start].ends_with('!') {
+            ""
+        } else {
+            url
+        };
+        out.push_str(&format!("[{label}]({url})"));
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
 }
 
 struct Rewriter<'a> {
@@ -288,10 +412,18 @@ pub fn import(path: &Path, parent: Option<PageId>, assets: &AssetLibrary) -> Res
             children,
         }]
     } else if is_markdown(path) {
+        let siblings = path
+            .parent()
+            .and_then(|dir| visible_entries(dir).ok())
+            .unwrap_or_default();
         vec![Node {
             title: notion_title(&stem(path)),
             file: Some(path.to_path_buf()),
-            children: Vec::new(),
+            // As subpáginas vêm junto.
+            children: match subpages_dir(path, &siblings) {
+                Some(folder) => read_dir(&folder)?,
+                None => Vec::new(),
+            },
         }]
     } else {
         bail!("{} não é um arquivo Markdown", path.display());
@@ -347,7 +479,7 @@ pub fn import(path: &Path, parent: Option<PageId>, assets: &AssetLibrary) -> Res
                     pages: &by_path,
                     assets,
                 };
-                parse_markdown(&rewriter.rewrite(&notion_asides(&body)))
+                parse_markdown(&rewriter.rewrite(&notion_links(&notion_asides(&body))))
             }
             None => Vec::new(),
         };
@@ -479,6 +611,85 @@ mod tests {
         );
         assert_eq!(imported.pages[2].blocks[0].lang, "bash");
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn notion_folders_without_the_id_belong_to_their_page() {
+        let dir = temp("notion-short");
+        let assets = AssetLibrary::new(dir.join("library"));
+        let root = dir.join("Export");
+        let (a, b, c) = ("a".repeat(32), "b".repeat(32), "c".repeat(32));
+        fs::create_dir_all(root.join("Guia/Uso")).unwrap();
+        // Duas páginas "Guia": a pasta é da que tem links para dentro dela.
+        fs::write(root.join(format!("Guia {a}.md")), "# Guia\n\nOutra").unwrap();
+        fs::write(
+            root.join(format!("Guia {b}.md")),
+            format!("# Guia\n\n[Uso](Guia/Uso%20{c}.md)"),
+        )
+        .unwrap();
+        fs::write(root.join(format!("Guia/Uso {c}.md")), "# Uso\n\nTexto").unwrap();
+        fs::write(root.join(format!("Guia/Uso/Fim {a}.md")), "# Fim").unwrap();
+
+        let tree = |path: &Path| -> Vec<(String, Option<usize>)> {
+            let pages = import(path, None, &assets).unwrap().pages;
+            pages
+                .iter()
+                .map(|page| {
+                    let parent = page.meta.parent;
+                    let parent = parent.and_then(|id| pages.iter().position(|p| p.meta.id == id));
+                    (page.meta.title.clone(), parent)
+                })
+                .collect()
+        };
+        let page = |title: &str, parent| (title.to_string(), parent);
+        assert_eq!(
+            tree(&root),
+            [
+                page("Export", None),
+                page("Guia", Some(0)),
+                page("Guia", Some(0)),
+                page("Uso", Some(2)),
+                page("Fim", Some(3)),
+            ]
+        );
+        // Escolhendo só o arquivo, as subpáginas vêm junto.
+        assert_eq!(
+            tree(&root.join(format!("Guia {b}.md"))),
+            [
+                page("Guia", None),
+                page("Uso", Some(0)),
+                page("Fim", Some(1))
+            ]
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn odd_notion_links_are_fixed() {
+        let source = "[a@b.c](mailto:a@b.c) [](https://x.dev) ![](foto.png)\n```\nssh [a@b.c](mailto:a@b.c) -p1 [x](mailto:y)\n```";
+        assert_eq!(
+            notion_links(source),
+            "[a@b.c](mailto:a@b.c) [https://x.dev](https://x.dev) ![](foto.png)\n```\nssh a@b.c -p1 [x](mailto:y)\n```"
+        );
+    }
+
+    #[test]
+    fn asides_become_callouts_with_any_icon() {
+        use nebula_model::Tone;
+        let source = "<aside>\n🔑 **Site:** x\nUsuário: y\n\n</aside>\n\n    <aside>\n    ⚠️ cuidado\n    </aside>\n<aside>\nsem ícone\n</aside>";
+        let blocks = parse_markdown(&notion_asides(source));
+        let found: Vec<_> = blocks
+            .iter()
+            .map(|block| (block.kind, block.tone, block.text.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (BlockKind::Callout, Tone::Note, "🔑 Site: x\nUsuário: y"),
+                (BlockKind::Callout, Tone::Warning, "cuidado"),
+                (BlockKind::Callout, Tone::Note, "sem ícone"),
+            ]
+        );
     }
 
     #[test]

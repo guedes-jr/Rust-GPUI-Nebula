@@ -1,5 +1,11 @@
 # Novidades
 
+## 0.1.8 — 23/12/2026
+
+**Corrigido**
+- Importar do Notion: subpáginas não aparecem mais duplicadas, todos os destaques vêm como destaque, e o código dentro de listas vem sem recuo sobrando
+- Importar um só arquivo Markdown traz também as subpáginas dele
+
 ## 0.1.7 — 23/12/2026
 
 **Melhorado**

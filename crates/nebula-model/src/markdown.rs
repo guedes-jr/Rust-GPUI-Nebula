@@ -355,12 +355,15 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 ),
                 None => (info.trim(), String::new()),
             };
+            // Numa lista, a cerca e o código têm o recuo do item: ele sai.
+            let margin = line.len() - line.trim_start().len();
             let mut code = Vec::new();
             for next in lines.by_ref() {
                 if next.trim_start().starts_with("```") {
                     break;
                 }
-                code.push(next);
+                let indent = next.len() - next.trim_start_matches([' ', '\t']).len();
+                code.push(&next[indent.min(margin)..]);
             }
             blocks.push(ParsedBlock {
                 kind: BlockKind::Code,
@@ -727,6 +730,14 @@ mod tests {
         assert_eq!(blocks[0].kind, BlockKind::Callout);
         assert_eq!(blocks[0].text, "Atenção ao cache");
         assert!(blocks[0].spans[0].marks.bold);
+    }
+
+    #[test]
+    fn code_inside_a_list_loses_the_indentation_of_the_item() {
+        let source = "- passo\n\n    ```yaml\n    a:\n      b: 1\n\n  curta\n    ```\n";
+        let blocks = parse_markdown(source);
+        assert_eq!(blocks[1].kind, BlockKind::Code);
+        assert_eq!(blocks[1].text, "a:\n  b: 1\n\ncurta");
     }
 
     #[test]
