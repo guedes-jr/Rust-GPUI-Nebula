@@ -39,9 +39,10 @@ macro_rules! guide {
 }
 
 /// Na ordem do índice; os do mesmo grupo ficam juntos.
-static DOCS: [Doc; 11] = [
+static DOCS: [Doc; 12] = [
     guide!("primeiros-passos", "Começar", "Primeiros passos"),
     guide!("editor", "Começar", "Escrever e formatar"),
+    guide!("tabelas", "Começar", "Tabelas, quadros e gráficos"),
     guide!("organizar", "Começar", "Organizar e encontrar"),
     guide!("capas", "Começar", "Capas e ícones"),
     guide!("conta-google", "Configurar", "Conta Google"),

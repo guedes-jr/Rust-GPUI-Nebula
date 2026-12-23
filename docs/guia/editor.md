@@ -35,6 +35,10 @@ Duas ou mais tarefas seguidas mostram o progresso acima da primeira, como "3 de 
 
 Digite `/dica`, `/aviso`, `/perigo`, `/informação` ou `/destaque`. Para trocar o tipo depois, clique no ícone do destaque.
 
+## Tabelas
+
+Digite `/tabela`. `Tab` anda entre as células, e `Enter` na última linha cria outra. Quadros, calendários e gráficos também são tabelas: veja [Tabelas, quadros e gráficos](docs:tabelas).
+
 ## Diagramas
 
 1. Digite `/diagrama` e escolha um modelo: fluxograma, sequência, banco de dados, classes, estados, cronograma ou mapa mental.
@@ -46,5 +50,16 @@ flowchart LR
     B -->|Sim| C[Publica]
     B -->|Não| D[Revisa]
 ```
+
+### Mudar o fluxograma pelo desenho
+
+1. Embaixo do desenho, clique em **✎ Editar no desenho**.
+2. Clique num passo para mudar o texto e a forma, criar o próximo passo ou apagar.
+3. Para ligar dois passos, arraste um até o outro.
+4. Clique no círculo de uma ligação para escrever nela, inverter, trocar a linha ou apagar.
+
+As setas `→ ↓ ← ↑` mudam o sentido do fluxograma. As posições são calculadas sozinhas. Fluxogramas com grupos, estilos ou comentários só mudam pelo código.
+
+### Pelo código
 
 A linguagem é o Mermaid ([referência em inglês](https://mermaid.js.org/intro/)). Se a [IA](docs:ia) estiver conectada, peça o diagrama com as suas palavras.

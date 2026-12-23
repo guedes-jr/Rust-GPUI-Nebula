@@ -1,7 +1,7 @@
 //! Slash menu: os tipos de bloco que `/` oferece, e quando ele abre.
 
 use nebula_model::{
-    BlockKind, Tone,
+    BlockKind, TableView, Tone,
     fuzzy::{fold, score},
 };
 
@@ -25,11 +25,13 @@ pub(crate) enum Extra {
     Diagram(&'static str),
     /// Tipo do destaque.
     Tone(Tone),
+    /// Tabela que já começa nesta visão.
+    View(TableView),
     /// Pede um texto à IA.
     Ai,
 }
 
-pub(crate) const ITEMS: [SlashItem; 28] = [
+pub(crate) const ITEMS: [SlashItem; 31] = [
     SlashItem {
         kind: BlockKind::Paragraph,
         label: "Texto",
@@ -156,7 +158,31 @@ pub(crate) const ITEMS: [SlashItem; 28] = [
         hint: "Grade de linhas e colunas",
         glyph: "▦",
         keywords: "table grade planilha colunas linhas",
-        extra: Extra::None,
+        extra: Extra::View(TableView::Table),
+    },
+    SlashItem {
+        kind: BlockKind::Table,
+        label: "Quadro",
+        hint: "Cartões em colunas, como um kanban",
+        glyph: "▥",
+        keywords: "kanban board cartoes status tarefas",
+        extra: Extra::View(TableView::Board),
+    },
+    SlashItem {
+        kind: BlockKind::Table,
+        label: "Calendário",
+        hint: "Linhas de uma tabela por data",
+        glyph: "📅",
+        keywords: "calendar agenda datas mes prazos",
+        extra: Extra::View(TableView::Calendar),
+    },
+    SlashItem {
+        kind: BlockKind::Table,
+        label: "Gráfico",
+        hint: "Barras, linha ou pizza a partir de uma tabela",
+        glyph: "📊",
+        keywords: "chart barras linha pizza numeros",
+        extra: Extra::View(TableView::Chart),
     },
     SlashItem {
         kind: BlockKind::Image,

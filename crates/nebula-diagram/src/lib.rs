@@ -1,10 +1,20 @@
 //! Diagramas Mermaid (fluxo, sequência, classes, estados, ER, Gantt…)
-//! desenhados em SVG, sem navegador.
+//! desenhados em SVG, sem navegador, e os gráficos das tabelas ([`chart`]). Um
+//! fluxograma também pode ser editado como passos e ligações ([`Flow`]).
+
+mod chart;
+mod flow;
+
+pub use chart::{Chart, chart, format_number};
+pub use flow::{Flow, FlowDirection, FlowEdge, FlowLine, FlowNode, FlowShape, is_flowchart};
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use anyhow::{Result, anyhow, bail};
-use mermaid_rs_renderer::{RenderOptions, Theme, measure, render_strict};
+use mermaid_rs_renderer::{
+    DiagramKind, RenderOptions, Theme, compute_layout, measure_svg_dimensions,
+    parse_mermaid_strict, render_svg,
+};
 
 /// A linguagem dos blocos de código que viram diagrama.
 pub const LANGUAGE: &str = "mermaid";
@@ -28,6 +38,20 @@ pub const MINDMAP: &str = "mindmap\n  root((Projeto))\n    Ideias\n      Pesquis
 #[derive(Clone, Debug, PartialEq)]
 pub struct Diagram {
     pub svg: String,
+    pub width: f32,
+    pub height: f32,
+    /// Fluxograma: onde cada passo ficou no desenho.
+    pub nodes: Vec<NodeBox>,
+    /// Fluxograma: o meio de cada ligação, na ordem do código.
+    pub edges: Vec<(f32, f32)>,
+}
+
+/// O retângulo de um passo no desenho.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NodeBox {
+    pub id: String,
+    pub x: f32,
+    pub y: f32,
     pub width: f32,
     pub height: f32,
 }
@@ -72,6 +96,24 @@ fn theme(palette: Palette) -> Theme {
     theme
 }
 
+/// O ponto a meio caminho de uma linha quebrada.
+fn middle(points: &[(f32, f32)]) -> (f32, f32) {
+    let length = |pair: &[(f32, f32)]| (pair[1].0 - pair[0].0).hypot(pair[1].1 - pair[0].1);
+    let mut left = points.windows(2).map(length).sum::<f32>() / 2.;
+    for pair in points.windows(2) {
+        let size = length(pair);
+        if size > 0. && left <= size {
+            let part = left / size;
+            return (
+                pair[0].0 + (pair[1].0 - pair[0].0) * part,
+                pair[0].1 + (pair[1].1 - pair[0].1) * part,
+            );
+        }
+        left -= size;
+    }
+    points.first().copied().unwrap_or_default()
+}
+
 /// Desenha `source`. O erro diz o que não foi entendido.
 pub fn render(source: &str, palette: Palette) -> Result<Diagram> {
     if source.trim().is_empty() {
@@ -87,12 +129,55 @@ pub fn render(source: &str, palette: Palette) -> Result<Diagram> {
     // O texto vem da pessoa enquanto ela digita: um caso que o desenhista não
     // previu não pode derrubar o app.
     catch_unwind(AssertUnwindSafe(|| {
-        let svg = render_strict(source, options()).map_err(|error| anyhow!("{error}"))?;
-        let size = measure(source, options())?;
+        let options = options();
+        let mut parsed = parse_mermaid_strict(source).map_err(|error| anyhow!("{error}"))?;
+        if parsed.graph.kind == DiagramKind::Flowchart {
+            for label in parsed
+                .graph
+                .edges
+                .iter_mut()
+                .filter_map(|e| e.label.as_mut())
+            {
+                *label = flow::unquote(label).to_string();
+            }
+        }
+        let layout = compute_layout(&parsed.graph, &options.theme, &options.layout);
+        let size = measure_svg_dimensions(&layout, &options.layout, None);
+        let (mut nodes, mut edges) = (Vec::new(), Vec::new());
+        if parsed.graph.kind == DiagramKind::Flowchart {
+            let scale = size.width / size.viewbox_width.max(1.);
+            let place =
+                |x: f32, y: f32| ((x - size.viewbox_x) * scale, (y - size.viewbox_y) * scale);
+            nodes = layout
+                .nodes
+                .values()
+                .filter(|node| !node.hidden)
+                .map(|node| {
+                    let (x, y) = place(node.x, node.y);
+                    NodeBox {
+                        id: node.id.clone(),
+                        x,
+                        y,
+                        width: node.width * scale,
+                        height: node.height * scale,
+                    }
+                })
+                .collect();
+            edges = layout
+                .edges
+                .iter()
+                .map(|edge| {
+                    let (x, y) = edge.label_anchor.unwrap_or_else(|| middle(&edge.points));
+                    place(x, y)
+                })
+                .collect();
+        }
         Ok(Diagram {
-            svg,
+            svg: render_svg(&layout, &options.theme, &options.layout),
             width: size.width,
             height: size.height,
+            nodes,
+            edges,
         })
     }))
     .unwrap_or_else(|_| bail!("não foi possível desenhar este diagrama"))
@@ -123,6 +208,34 @@ mod tests {
                 assert!(!diagram.svg.contains("foreignObject"));
             }
         }
+    }
+
+    #[test]
+    fn flowcharts_say_where_the_steps_are() {
+        let diagram = render(EXAMPLE, Palette::Dark).unwrap();
+        assert_eq!(diagram.nodes.len(), 4);
+        assert_eq!(diagram.edges.len(), 3);
+        for node in &diagram.nodes {
+            assert!(
+                node.x >= 0. && node.x + node.width <= diagram.width,
+                "{node:?}"
+            );
+            assert!(
+                node.y >= 0. && node.y + node.height <= diagram.height,
+                "{node:?}"
+            );
+        }
+        let at = |id: &str| diagram.nodes.iter().find(|node| node.id == id).unwrap();
+        let (a, b) = (at("A"), at("B"));
+        assert!(a.x + a.width < diagram.edges[0].0 && diagram.edges[0].0 < b.x);
+        // As ligações vêm na ordem do código: B-->C e depois B-->D.
+        for (edge, id) in [(1, "C"), (2, "D")] {
+            let (node, other) = (at(id), at(if id == "C" { "D" } else { "C" }));
+            let away = |node: &NodeBox| (node.y + node.height / 2. - diagram.edges[edge].1).abs();
+            assert!(away(node) < away(other), "{id}: {diagram:?}");
+        }
+        assert!(render(SEQUENCE, Palette::Dark).unwrap().nodes.is_empty());
+        assert_eq!(middle(&[(0., 0.), (2., 0.), (2., 4.)]), (2., 1.));
     }
 
     #[test]

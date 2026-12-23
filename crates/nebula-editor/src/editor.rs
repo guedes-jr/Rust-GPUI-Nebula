@@ -3,6 +3,7 @@ mod code;
 mod columns;
 mod diagram;
 mod find;
+mod flow;
 mod inline;
 mod keys;
 mod links;
@@ -149,6 +150,8 @@ struct Row {
     drawn_rows: usize,
     /// Tabela: os campos das células (criados ao aparecer na tela).
     cells: Vec<Vec<self::table::Cell>>,
+    /// Tabela: as linhas que aparecem, na ordem em que aparecem.
+    order: Vec<usize>,
     /// Só depois que o campo existe (ao aparecer na tela ou ser focado).
     _subscriptions: Option<[Subscription; 2]>,
 }
@@ -174,6 +177,17 @@ pub struct PageEditor {
     link_edit: Option<LinkEdit>,
     /// Célula da tabela com o foco (bloco, linha, coluna).
     table_cursor: Option<(BlockId, usize, usize)>,
+    /// Foco das células sem campo de texto (caixa, seleção, data).
+    cell_focus: FocusHandle,
+    cell_picker: Option<self::table::cell::CellPicker>,
+    column_menu: Option<self::table::column::ColumnMenu>,
+    /// Quadro ou calendário: a linha aberta na ficha.
+    record: Option<(BlockId, usize)>,
+    /// Linha criada há pouco: aparece mesmo fora do filtro.
+    fresh_row: Option<(BlockId, usize)>,
+    /// O mês aberto em cada calendário.
+    months: HashMap<BlockId, nebula_model::Date>,
+    charts: HashMap<BlockId, self::table::views::DrawnChart>,
     /// Edição do nome de arquivo de um bloco de código.
     filename_edit: Option<(BlockId, Entity<InputState>, Subscription)>,
     /// Blocos inteiros selecionados (Esc, ⇧↑/⇧↓, ⌘A duas vezes), por índice:
@@ -233,6 +247,8 @@ pub struct PageEditor {
     link_menu: Option<LinkMenu>,
     /// Os desenhos dos blocos Mermaid.
     diagrams: HashMap<BlockId, self::diagram::Drawing>,
+    /// Fluxograma em edição no desenho.
+    flow: Option<self::flow::FlowEdit>,
 }
 
 /// Slash menu aberto num bloco.
@@ -262,6 +278,7 @@ impl PageEditor {
             pages: Vec::new(),
             link_menu: None,
             diagrams: HashMap::new(),
+            flow: None,
             list_state: ListState::new(2, ListAlignment::Top, px(800.)),
             header: None,
             footer: None,
@@ -280,6 +297,13 @@ impl PageEditor {
             link_edit: None,
             filename_edit: None,
             table_cursor: None,
+            cell_focus: cx.focus_handle(),
+            cell_picker: None,
+            column_menu: None,
+            record: None,
+            fresh_row: None,
+            months: HashMap::new(),
+            charts: HashMap::new(),
             block_selection: None,
             drag_select: None,
             press_in_content: false,
@@ -603,6 +627,7 @@ impl PageEditor {
             block,
             drawn_rows: 0,
             cells: Vec::new(),
+            order: Vec::new(),
             _subscriptions: None,
         }
     }

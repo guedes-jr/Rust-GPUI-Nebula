@@ -10,6 +10,7 @@
 use crate::{
     block::{Block, BlockKind, MAX_INDENT, Tone},
     marks::{Marks, Span},
+    table::TableSetup,
 };
 
 /// Um bloco lido de Markdown, ainda fora de um documento.
@@ -30,6 +31,8 @@ pub struct ParsedBlock {
     pub filename: String,
     /// Tabela: células, linha a linha (a primeira é o cabeçalho).
     pub cells: Vec<Vec<String>>,
+    /// Tabela: tipos de coluna, filtro, ordem e visão, se não for só texto.
+    pub table: Option<TableSetup>,
 }
 
 impl ParsedBlock {
@@ -54,6 +57,7 @@ impl ParsedBlock {
             file_name: String::new(),
             filename: String::new(),
             cells: Vec::new(),
+            table: None,
         }
     }
 }
@@ -111,7 +115,13 @@ pub fn to_markdown(blocks: &[Block]) -> String {
             BlockKind::Toc => "[TOC]".into(),
             BlockKind::Image => format!("![{}]({ASSETS_PREFIX}{})", block.text, block.asset),
             BlockKind::File => format!("[{}]({ASSETS_PREFIX}{})", block.file_name, block.asset),
-            BlockKind::Table => table_markdown(&block.cells),
+            BlockKind::Table => {
+                let table = table_markdown(&block.cells);
+                match setup_comment(&block.table) {
+                    Some(comment) => format!("{comment}\n{table}"),
+                    None => table,
+                }
+            }
             BlockKind::Toggle => {
                 toggles.push(block.indent);
                 format!(
@@ -135,6 +145,24 @@ pub fn to_markdown(blocks: &[Block]) -> String {
         out.push("</details>".into());
     }
     out.join("\n")
+}
+
+/// Antes de uma tabela com tipos de coluna ou outra visão: um comentário, que
+/// os outros apps não mostram, para o Nebula ler tudo de volta.
+const SETUP_PREFIX: &str = "<!-- nebula:table ";
+
+fn setup_comment(setup: &TableSetup) -> Option<String> {
+    if setup.is_plain() {
+        return None;
+    }
+    // Um `-->` dentro de uma opção fecharia o comentário.
+    let json = serde_json::to_string(setup).ok()?.replace('>', "\\u003e");
+    Some(format!("{SETUP_PREFIX}{json} -->"))
+}
+
+fn parse_setup(line: &str) -> Option<TableSetup> {
+    let json = line.strip_prefix(SETUP_PREFIX)?.strip_suffix("-->")?;
+    serde_json::from_str(json.trim()).ok()
 }
 
 /// Tabela GFM: cabeçalho, separador e as outras linhas. `|` nas células vira `\|`.
@@ -267,6 +295,8 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
     // Toggles (<details>) abertos: o que vem dentro fica um nível abaixo.
     let mut depth: u8 = 0;
     let mut start = 0;
+    // A configuração da tabela que vem logo abaixo.
+    let mut setup: Option<TableSetup> = None;
     while let Some(raw) = lines.next() {
         // O que entrou na volta anterior ganha a profundidade dos toggles.
         for block in &mut blocks[start..] {
@@ -308,6 +338,11 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
             continue;
         }
 
+        if trimmed.starts_with(SETUP_PREFIX) {
+            setup = parse_setup(trimmed);
+            continue;
+        }
+
         if let Some(info) = trimmed.strip_prefix("```") {
             // "rust title=\"src/main.rs\"": linguagem e nome do arquivo.
             let (lang, filename) = match info.split_once("title=") {
@@ -339,6 +374,7 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 file_name: String::new(),
                 filename,
                 cells: Vec::new(),
+                table: None,
             });
             continue;
         }
@@ -355,6 +391,7 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
             }
             let mut block = ParsedBlock::new(BlockKind::Table, 0, "");
             block.cells = cells;
+            block.table = setup.take();
             blocks.push(block);
             continue;
         }
@@ -498,6 +535,7 @@ pub fn parse_pasted(text: &str) -> Vec<ParsedBlock> {
             file_name: String::new(),
             filename: String::new(),
             cells: Vec::new(),
+            table: None,
         }];
     }
     blocks

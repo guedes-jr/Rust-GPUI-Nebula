@@ -1,7 +1,8 @@
 //! Páginas em HTML, com o estilo embutido (um arquivo abre sozinho no
 //! navegador). Também a versão para imprimir, de onde sai o PDF.
 
-use nebula_model::{Block, BlockKind, Marks, Span, code::language_label};
+use nebula_diagram::Chart;
+use nebula_model::{Block, BlockKind, ChartKind, Marks, Span, TableView, code::language_label};
 
 /// Como resolver o endereço de imagens, anexos e links de página.
 pub trait Links {
@@ -193,27 +194,7 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
                 escape(&links.asset(&block.asset)),
                 escape(&block.file_name)
             ),
-            BlockKind::Table => {
-                let row = |cells: &[String], tag: &str| {
-                    let cells: String = cells
-                        .iter()
-                        .map(|cell| format!("<{tag}>{}</{tag}>", escape(cell)))
-                        .collect();
-                    format!("<tr>{cells}</tr>")
-                };
-                let head = block
-                    .cells
-                    .first()
-                    .map(|cells| row(cells, "th"))
-                    .unwrap_or_default();
-                let body: String = block
-                    .cells
-                    .iter()
-                    .skip(1)
-                    .map(|cells| row(cells, "td"))
-                    .collect();
-                format!("<table><thead>{head}</thead><tbody>{body}</tbody></table>")
-            }
+            BlockKind::Table => table(block),
             BlockKind::Toggle => {
                 toggles.push(block.indent);
                 format!(
@@ -233,6 +214,43 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
         out.push_str("</div></details>\n");
     }
     out
+}
+
+/// Uma tabela como aparece no app: só as linhas do filtro, na ordem escolhida.
+/// Um gráfico sai como desenho; o quadro e o calendário, como tabela.
+fn table(block: &Block) -> String {
+    let setup = &block.table;
+    if setup.view == TableView::Chart {
+        let kind = match setup.chart {
+            ChartKind::Bar => Chart::Bar,
+            ChartKind::Line => Chart::Line,
+            ChartKind::Pie => Chart::Pie,
+        };
+        let points = setup.chart_points(&block.cells);
+        if let Some(drawn) = nebula_diagram::chart(kind, &points, nebula_diagram::Palette::Light) {
+            return format!("<figure class=\"image\">{}</figure>", drawn.svg);
+        }
+    }
+    let head: String = block
+        .cells
+        .first()
+        .into_iter()
+        .flatten()
+        .map(|cell| format!("<th>{}</th>", escape(cell)))
+        .collect();
+    let body: String = setup
+        .visible_rows(&block.cells)
+        .into_iter()
+        .map(|r| {
+            let cells: String = block.cells[r]
+                .iter()
+                .enumerate()
+                .map(|(c, cell)| format!("<td>{}</td>", escape(&setup.kind(c).display(cell))))
+                .collect();
+            format!("<tr>{cells}</tr>")
+        })
+        .collect();
+    format!("<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
 }
 
 /// O sumário, com links para as âncoras dos títulos.
@@ -464,5 +482,41 @@ mod tests {
         assert!(page.contains("class=\"cover\""));
         assert!(page.contains("href=\"guia/filha.html\""));
         assert!(page.contains("window.print()"));
+    }
+
+    #[test]
+    fn typed_tables_export_what_is_on_screen() {
+        use nebula_model::{ColumnKind, PageDoc, TableView};
+        let mut doc = PageDoc::new();
+        let row = |cells: [&str; 3]| cells.map(str::to_string).to_vec();
+        let id = doc
+            .insert_table(
+                0,
+                &[
+                    row(["Nome", "Prazo", "Ok"]),
+                    row(["b", "22/12/2026", "sim"]),
+                    row(["a", "", ""]),
+                    row(["c", "01/12/2026", ""]),
+                ],
+            )
+            .unwrap();
+        doc.set_column_kind(id, 1, ColumnKind::Date).unwrap();
+        doc.set_column_kind(id, 2, ColumnKind::Checkbox).unwrap();
+        doc.update_table(id, |setup| {
+            setup.sort = setup.columns[1].id.clone();
+            setup.columns[1].filter = "2026".into();
+        })
+        .unwrap();
+        let html = table(&doc.block(id).unwrap());
+        assert!(
+            html.ends_with(
+                "<tbody><tr><td>c</td><td>01/12/2026</td><td>☐</td></tr>\
+             <tr><td>b</td><td>22/12/2026</td><td>☑</td></tr></tbody></table>"
+            ),
+            "{html}"
+        );
+        doc.update_table(id, |setup| setup.view = TableView::Chart)
+            .unwrap();
+        assert!(table(&doc.block(id).unwrap()).contains("<svg"));
     }
 }

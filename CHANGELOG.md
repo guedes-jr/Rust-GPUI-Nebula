@@ -1,5 +1,19 @@
 # Novidades
 
+## 0.1.5 — 23/12/2026
+
+**Novo**
+- Tipos de coluna nas tabelas: número, seleção, data e caixa de marcar
+- Ordenar e filtrar as linhas de uma tabela
+- Quadro (kanban), calendário e gráfico de barras, linha ou pizza a partir de uma tabela
+- Editar fluxogramas clicando no desenho, sem escrever código
+- **Entrar com o Google** já vem ligado nos instaladores, para sincronizar as páginas, enviar backups ao Drive e compartilhar cópias de leitura
+
+**Corrigido**
+- Desfazer dentro de uma tabela mantém o cursor na célula, em vez de pular para o fim da página
+- Textos entre aspas nas ligações dos diagramas apareciam com as aspas
+- O bloco de código não rola mais além da última linha
+
 ## 0.1.4 — 22/12/2026
 
 **Novo**

@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use gpui_kit::{Image, ImageFormat, ObjectFit, StyledImage as _, img};
-use nebula_diagram::{Diagram, LANGUAGE, Palette, render};
+use nebula_diagram::{Diagram, LANGUAGE, NodeBox, Palette, render};
 
 use super::*;
 
@@ -17,9 +17,18 @@ pub(super) struct Drawing {
     /// O código do desenho pedido por último.
     source: String,
     /// O último que deu certo: fica na tela enquanto a pessoa edita.
-    image: Option<(Arc<Image>, f32, f32)>,
+    picture: Option<Picture>,
     error: Option<SharedString>,
     _task: Option<Task<()>>,
+}
+
+/// Um desenho pronto e onde estão os passos dele (se for um fluxograma).
+pub(super) struct Picture {
+    image: Arc<Image>,
+    width: f32,
+    height: f32,
+    pub(super) nodes: Vec<NodeBox>,
+    pub(super) edges: Vec<(f32, f32)>,
 }
 
 impl PageEditor {
@@ -35,7 +44,8 @@ impl PageEditor {
         if current.is_some_and(|drawing| drawing.source == source) {
             return;
         }
-        let wait = if current.is_some() {
+        // Editando no desenho, cada clique mostra o resultado na hora.
+        let wait = if current.is_some() && !self.editing_flow(id) {
             REDRAW_DELAY
         } else {
             Duration::ZERO
@@ -54,7 +64,7 @@ impl PageEditor {
         });
         let drawing = self.diagrams.entry(id).or_insert(Drawing {
             source: String::new(),
-            image: None,
+            picture: None,
             error: None,
             _task: None,
         });
@@ -74,7 +84,13 @@ impl PageEditor {
         match drawn {
             Ok(diagram) => {
                 let image = Image::from_bytes(ImageFormat::Svg, diagram.svg.into_bytes());
-                drawing.image = Some((Arc::new(image), diagram.width, diagram.height));
+                drawing.picture = Some(Picture {
+                    image: Arc::new(image),
+                    width: diagram.width,
+                    height: diagram.height,
+                    nodes: diagram.nodes,
+                    edges: diagram.edges,
+                });
                 drawing.error = None;
             }
             Err(error) => drawing.error = Some(error.to_string().into()),
@@ -85,16 +101,28 @@ impl PageEditor {
         cx.notify();
     }
 
-    pub(super) fn render_diagram(&self, index: usize, block: &Block) -> Option<AnyElement> {
+    pub(super) fn render_diagram(
+        &self,
+        index: usize,
+        block: &Block,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let drawing = self.diagrams.get(&block.id)?;
         let room = (f32::from(self.column_width) - 160.).max(200.);
-        let picture = drawing.image.as_ref().map(|(image, width, height)| {
+        let picture = drawing.picture.as_ref().map(|picture| {
+            let (width, height) = (picture.width, picture.height);
             let scale = (room / width).min(MAX_HEIGHT / height).min(1.);
-            img(image.clone())
+            div()
+                .relative()
+                .flex_none()
                 .w(px(width * scale))
                 .h(px(height * scale))
-                .max_w_full()
-                .object_fit(ObjectFit::Contain)
+                .child(
+                    img(picture.image.clone())
+                        .size_full()
+                        .object_fit(ObjectFit::Contain),
+                )
+                .children(self.render_flow_handles(block.id, picture, scale, cx))
         });
         Some(
             v_flex()
@@ -117,6 +145,7 @@ impl PageEditor {
                             .child(format!("Diagrama incompleto: {error}")),
                     )
                 })
+                .children(self.render_flow_bar(index, block, cx))
                 .into_any_element(),
         )
     }

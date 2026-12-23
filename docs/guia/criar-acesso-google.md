@@ -23,23 +23,25 @@ O botão "Entrar com o Google" só funciona se o app tiver um cadastro no Google
 
 1. Abra **Google Auth Platform → Clients** ([link direto](https://console.cloud.google.com/auth/clients)) e clique em **Create Client**.
 2. Em tipo de aplicativo, escolha **Desktop app** (App para computador).
-3. Copie o **ID** e o **segredo** na hora: o segredo pode não aparecer de novo.
+3. Clique em **Download JSON** na hora: o segredo pode não aparecer de novo.
 
 ## 4. Colocar no app
 
-**Para publicar pelo GitHub:** no repositório, abra **Settings → Secrets and variables → Actions → New repository secret** e crie os dois:
+**No seu computador:** guarde o arquivo baixado na pasta de configuração, fora do repositório:
+
+```bash
+mkdir -p ~/.config/nebula
+mv ~/Downloads/client_secret_*.json ~/.config/nebula/google-oauth.json
+chmod 600 ~/.config/nebula/google-oauth.json
+```
+
+Pronto: toda compilação nesta máquina já sai com o login. Se o app já tinha sido compilado antes de a pasta existir, rode uma vez `touch crates/nebula-backup/build.rs`.
+
+**Para publicar pelo GitHub:** no repositório, abra **Settings → Secrets and variables → Actions → New repository secret** e crie os dois, com os valores `client_id` e `client_secret` do arquivo:
 
 - `NEBULA_GOOGLE_CLIENT_ID`
 - `NEBULA_GOOGLE_CLIENT_SECRET`
 
 Eles valem para as próximas versões publicadas, não para as que já saíram.
 
-**Para testar no seu computador:** no terminal, na pasta do projeto:
-
-```bash
-export NEBULA_GOOGLE_CLIENT_ID="cole o ID"
-export NEBULA_GOOGLE_CLIENT_SECRET="cole o segredo"
-cargo run -p nebula-app
-```
-
-Não coloque esses valores em arquivos do repositório.
+Não coloque o arquivo nem esses valores no repositório.

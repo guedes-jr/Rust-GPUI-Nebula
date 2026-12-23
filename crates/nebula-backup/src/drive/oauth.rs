@@ -42,27 +42,36 @@ pub struct OAuthClient {
 }
 
 impl OAuthClient {
-    /// O cliente desta build: `NEBULA_GOOGLE_CLIENT_ID` e
-    /// `NEBULA_GOOGLE_CLIENT_SECRET` no ambiente ao rodar ou, se não houver,
-    /// na compilação. `None` se a build não tem um cliente configurado.
+    /// O cliente a usar, do primeiro lugar que tiver um: as variáveis
+    /// `NEBULA_GOOGLE_CLIENT_ID` e `NEBULA_GOOGLE_CLIENT_SECRET` ao rodar, as
+    /// mesmas na compilação, ou o arquivo local lido pelo `build.rs`. `None`
+    /// se a build não tem um cliente configurado.
     pub fn configured() -> Option<Self> {
-        fn pick(runtime: &str, built: Option<&'static str>) -> Option<String> {
-            std::env::var(runtime)
-                .ok()
-                .or(built.map(str::to_string))
-                .map(|value| value.trim().to_string())
-                .filter(|value| !value.is_empty())
-        }
-        Some(Self {
-            id: pick(
-                "NEBULA_GOOGLE_CLIENT_ID",
-                option_env!("NEBULA_GOOGLE_CLIENT_ID"),
-            )?,
-            secret: pick(
-                "NEBULA_GOOGLE_CLIENT_SECRET",
-                option_env!("NEBULA_GOOGLE_CLIENT_SECRET"),
-            )
-            .unwrap_or_default(),
+        let runtime = |name| std::env::var(name).ok();
+        Self::first_of([
+            (
+                runtime("NEBULA_GOOGLE_CLIENT_ID"),
+                runtime("NEBULA_GOOGLE_CLIENT_SECRET"),
+            ),
+            (
+                option_env!("NEBULA_GOOGLE_CLIENT_ID").map(str::to_string),
+                option_env!("NEBULA_GOOGLE_CLIENT_SECRET").map(str::to_string),
+            ),
+            (
+                option_env!("NEBULA_GOOGLE_FILE_ID").map(str::to_string),
+                option_env!("NEBULA_GOOGLE_FILE_SECRET").map(str::to_string),
+            ),
+        ])
+    }
+
+    /// O primeiro par com ID. O segredo vem sempre do mesmo lugar que o ID.
+    fn first_of<const N: usize>(sources: [(Option<String>, Option<String>); N]) -> Option<Self> {
+        sources.into_iter().find_map(|(id, secret)| {
+            let id = id.unwrap_or_default().trim().to_string();
+            (!id.is_empty()).then(|| Self {
+                id,
+                secret: secret.unwrap_or_default().trim().to_string(),
+            })
         })
     }
 }
@@ -330,6 +339,25 @@ const PAGE_FAILED: &str = "<!doctype html><meta charset=utf-8><title>Nebula</tit
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_client_comes_whole_from_the_first_source_that_has_one() {
+        let pair = |id: &str, secret: &str| (Some(id.to_string()), Some(secret.to_string()));
+        let found = OAuthClient::first_of([
+            (None, Some("sem id".into())),
+            pair(" ", "vazio, como um secret que falta no GitHub"),
+            pair("id\n", "segredo"),
+            pair("outro", "outro"),
+        ]);
+        assert_eq!(
+            found,
+            Some(OAuthClient {
+                id: "id".into(),
+                secret: "segredo".into()
+            })
+        );
+        assert_eq!(OAuthClient::first_of([(None, None)]), None);
+    }
 
     #[test]
     fn callbacks_are_parsed() {

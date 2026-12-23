@@ -1,9 +1,43 @@
 # Nebula
 
 App desktop (macOS + Linux) no estilo Notion, 100% Rust, focado em documentação
-técnica com código e imagens. O plano completo está em [PLANO.md](PLANO.md).
+técnica com código e imagens. As páginas ficam no seu computador: não precisa de
+conta nem de internet para escrever.
+
+**[Baixar a última versão](https://github.com/guedes-jr/Rust-GPUI-Nebula/releases/latest)** ·
+[Novidades](CHANGELOG.md) · [Plano](PLANO.md) · [Privacidade](PRIVACY.md)
+
+![Página inicial de um projeto no Nebula, com capa, dica e checklist](docs/imagens/inicio.webp)
 
 > Nome provisório.
+
+## O que dá para fazer
+
+**Documentar código**, com cores por linguagem, nome do arquivo, destaques e tabelas.
+
+![Página com um bloco de código Rust, um aviso e uma tabela](docs/imagens/codigo.webp)
+
+**Desenhar diagramas** em Mermaid. Fluxogramas também podem ser editados clicando
+no desenho.
+
+![Fluxograma de um pedido, com o código Mermaid acima do desenho](docs/imagens/fluxograma.webp)
+
+**Organizar tarefas** numa tabela com tipos de coluna, filtros e ordenação, e ver os
+mesmos dados como quadro, calendário ou gráfico.
+
+| Quadro | Calendário |
+|---|---|
+| ![Quadro de tarefas separado por status](docs/imagens/quadro.webp) | ![Calendário com as entregas do mês](docs/imagens/calendario.webp) |
+| **Tabela** | **Gráfico** |
+| ![Lista de tarefas com status, área e data](docs/imagens/lista.webp) | ![Gráfico de barras com as páginas por mês](docs/imagens/graficos.webp) |
+
+**Aprender no próprio app**, com guias passo a passo na área Docs.
+
+![Área Docs com o guia de primeiros passos](docs/imagens/docs.webp)
+
+E mais: busca em tudo com `⌘K`, histórico de versões, backup automático,
+sincronização e compartilhamento pelo Google Drive, IA (Claude, OpenAI ou Gemini) e
+importação e exportação em Markdown, HTML e PDF.
 
 ## Rodando
 
@@ -72,7 +106,7 @@ pelos secrets descritos no arquivo).
 | `nebula-update` | atualização pelos releases do GitHub, sem GPUI |
 | `nebula-sync` | sincronização entre dispositivos e cópias compartilhadas pelo Drive, sem GPUI |
 | `nebula-ai` | conexões com Claude, OpenAI e Gemini (app instalado ou chave de API), sem GPUI |
-| `nebula-diagram` | diagramas Mermaid em SVG, sem GPUI |
+| `nebula-diagram` | diagramas Mermaid e gráficos em SVG, sem GPUI |
 
 `model`, `storage`, `io`, `backup`, `covers`, `update`, `sync`, `ai` e
 `diagram` não dependem de GPUI. Arquivos grandes ficam
@@ -99,12 +133,11 @@ token fica no chaveiro do sistema (Keychain ou Secret Service), nunca no
 workspace.
 
 A build precisa de um cliente OAuth do Google, do tipo "App para computador",
-criado no Google Cloud Console com a Google Drive API ativada. Passe o cliente
-na compilação ou ao rodar:
-
-```sh
-NEBULA_GOOGLE_CLIENT_ID=… NEBULA_GOOGLE_CLIENT_SECRET=… cargo run -p nebula-app
-```
+criado no Google Cloud Console com a Google Drive API ativada. Guarde o JSON que
+o Google oferece em `~/.config/nebula/google-oauth.json` e a compilação o usa
+sozinha (passo a passo em `docs/guia/criar-acesso-google.md`). As variáveis
+`NEBULA_GOOGLE_CLIENT_ID` e `NEBULA_GOOGLE_CLIENT_SECRET`, usadas no release,
+têm prioridade sobre o arquivo.
 
 Sem ele, a seção do Drive avisa que a integração não está configurada.
 

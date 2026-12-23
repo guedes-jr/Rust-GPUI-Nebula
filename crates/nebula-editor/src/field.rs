@@ -52,6 +52,8 @@ impl Field {
                     .indent_guides(false)
                     .folding(false)
                     .searchable(false)
+                    // Sem isto o editor rola meia tela além da última linha.
+                    .scroll_beyond_last_line(Some(0))
                     .tab_size(TabSize {
                         tab_size: 4,
                         hard_tabs: false,

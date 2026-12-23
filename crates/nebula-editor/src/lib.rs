@@ -19,13 +19,20 @@ pub const EDITOR_CONTEXT: &str = "PageEditor";
 /// Contexto de teclado com blocos inteiros selecionados.
 pub const BLOCK_SELECTION_CONTEXT: &str = "BlockSelection";
 
+/// Contexto de teclado de uma célula de tabela sem campo de texto.
+pub const TABLE_CELL_CONTEXT: &str = "TableCell";
+
 gpui_kit::actions!(
     editor,
     [
         /// Tab com blocos selecionados.
         IndentBlocks,
         /// Shift+Tab com blocos selecionados.
-        OutdentBlocks
+        OutdentBlocks,
+        /// Tab numa célula de tabela sem campo de texto.
+        NextCell,
+        /// Shift+Tab numa célula de tabela sem campo de texto.
+        PreviousCell
     ]
 );
 
@@ -35,6 +42,8 @@ pub fn init(cx: &mut gpui_kit::App) {
     cx.bind_keys([
         gpui_kit::KeyBinding::new("tab", IndentBlocks, selection),
         gpui_kit::KeyBinding::new("shift-tab", OutdentBlocks, selection),
+        gpui_kit::KeyBinding::new("tab", NextCell, Some(TABLE_CELL_CONTEXT)),
+        gpui_kit::KeyBinding::new("shift-tab", PreviousCell, Some(TABLE_CELL_CONTEXT)),
     ]);
     // No Linux o gpui-component só liga o refazer ao Ctrl+Y; Ctrl+Shift+Z
     // também é o costume por lá.

@@ -19,6 +19,10 @@ base64 = "0.22"
 getrandom = "0.3"
 url = "2"
 
+# O build.rs lê o cliente OAuth guardado neste computador.
+[build-dependencies]
+serde_json = "1"
+
 # O token do Google fica no chaveiro do sistema: Keychain no macOS, Secret
 # Service (GNOME Keyring/KWallet) no Linux, em Rust puro.
 [target.'cfg(target_os = "macos")'.dependencies]

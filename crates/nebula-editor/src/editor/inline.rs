@@ -190,9 +190,8 @@ impl PageEditor {
         let end = cursor.clamp(menu.start + 1, text.len());
         text.replace_range(menu.start..end, "");
 
-        if item.kind == BlockKind::Table {
-            let (rows, cols) = self::table::NEW_TABLE;
-            let cells = vec![vec![String::new(); cols]; rows];
+        if let slash::Extra::View(view) = item.extra {
+            let (cells, setup) = nebula_model::TableSetup::preset(view);
             self.doc.checkpoint();
             let empty = text.trim().is_empty() && row_kind_is_paragraph(&self.doc, id);
             let at = self
@@ -202,7 +201,7 @@ impl PageEditor {
             let created = self
                 .doc
                 .set_text(id, &text)
-                .and_then(|()| self.doc.insert_table(at, &cells))
+                .and_then(|()| self.doc.insert_table_with(at, &cells, &setup))
                 .and_then(|table| self.doc.adopt_column(&[table], id).map(|()| table));
             if empty {
                 self.doc.delete(id).ok();

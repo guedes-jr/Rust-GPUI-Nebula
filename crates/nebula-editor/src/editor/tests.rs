@@ -1080,6 +1080,31 @@ async fn long_code_blocks_start_collapsed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn code_blocks_do_not_scroll_past_the_last_line(cx: &mut TestAppContext) {
+    // Um bloco inteiro visível não rola; um recolhido para na última linha.
+    for (total, hidden) in [(5, 0), (CODE_COLLAPSED_LINES + 30, 30)] {
+        let code: Vec<String> = (1..=total).map(|n| format!("linha {n}")).collect();
+        let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, code.join("\n").as_str())]);
+        let (window, editor) = open(cx, doc);
+        cx.update_window(window.into(), |_, window, cx| {
+            let down = gpui_kit::ScrollDelta::Lines(gpui_kit::point(0., -500.));
+            window.scroll(("block", 0usize), down, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        let scrolled = editor.read_with(cx, |editor, cx| match &editor.rows[0].input {
+            Field::Code(state) => -state.read(cx).scroll_offset().y,
+            _ => panic!("esperava um bloco de código"),
+        });
+        let end = px(hidden as f32 * CODE_LINE_HEIGHT);
+        assert!(
+            scrolled <= end && scrolled >= end - px(CODE_LINE_HEIGHT),
+            "{total} linhas: rolou {scrolled:?}, o fim é {end:?}"
+        );
+    }
+}
+
+#[gpui_kit::test]
 async fn ai_answers_replace_the_selection_or_go_below(cx: &mut TestAppContext) {
     let doc = PageDoc::with_blocks(&[
         (BlockKind::Paragraph, 0, "um texto ruim aqui"),

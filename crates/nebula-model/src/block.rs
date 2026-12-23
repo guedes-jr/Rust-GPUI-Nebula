@@ -39,6 +39,7 @@ use uuid::Uuid;
 use crate::{
     markdown::ParsedBlock,
     marks::{self, Mark, Span},
+    table::{ChartKind, Column, ColumnKind, TableSetup, TableView},
 };
 
 /// Indentação máxima de um bloco.
@@ -217,6 +218,8 @@ pub struct Block {
     pub tone: Tone,
     /// Tabela: o texto de cada célula, linha a linha (a primeira é o cabeçalho).
     pub cells: Vec<Vec<String>>,
+    /// Tabela: o tipo das colunas, o filtro, a ordem e a visão.
+    pub table: TableSetup,
     /// A coluna onde o bloco está, se estiver num grupo de colunas.
     pub column: Option<ColumnSlot>,
 }
@@ -604,6 +607,9 @@ impl PageDoc {
                     row.resize(width, String::new());
                     Self::insert_row_raw(&rows, r, &row)?;
                 }
+                if let Some(setup) = &parsed.table {
+                    Self::write_setup(&map, &TableSetup::default(), setup, width)?;
+                }
             }
             if !parsed.asset.is_empty() {
                 Self::write_asset(
@@ -752,6 +758,12 @@ impl PageDoc {
             }
             _ => (String::new(), Vec::new()),
         };
+        let cells = match map.get("rows") {
+            Some(ValueOrContainer::Container(Container::MovableList(rows))) => {
+                Self::read_cells(&rows)
+            }
+            _ => Vec::new(),
+        };
         Some(Block {
             id,
             kind: BlockKind::parse(&string("kind").unwrap_or_default()),
@@ -784,12 +796,8 @@ impl PageDoc {
             filename: string("filename").unwrap_or_default(),
             align: Align::parse(&string("align").unwrap_or_default()),
             tone: Tone::parse(&string("tone").unwrap_or_default()),
-            cells: match map.get("rows") {
-                Some(ValueOrContainer::Container(Container::MovableList(rows))) => {
-                    Self::read_cells(&rows)
-                }
-                _ => Vec::new(),
-            },
+            table: Self::read_setup(map, cells.first().map_or(0, Vec::len)),
+            cells,
             column: Self::read_slot(map),
         })
     }
@@ -876,7 +884,19 @@ impl PageDoc {
                     block
                         .cells
                         .iter()
-                        .map(|row| row.join("\t"))
+                        .enumerate()
+                        .map(|(r, row)| {
+                            // Datas são achadas como aparecem na tela.
+                            let texts =
+                                row.iter()
+                                    .enumerate()
+                                    .map(|(c, text)| match block.table.kind(c) {
+                                        ColumnKind::Date if r > 0 => ColumnKind::Date.display(text),
+                                        ColumnKind::Checkbox if r > 0 => String::new(),
+                                        _ => text.clone(),
+                                    });
+                            texts.collect::<Vec<_>>().join("\t")
+                        })
                         .collect::<Vec<_>>()
                         .join("\n"),
                 ),

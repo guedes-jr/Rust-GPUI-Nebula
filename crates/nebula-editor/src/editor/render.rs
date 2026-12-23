@@ -393,7 +393,7 @@ impl PageEditor {
                     // O editor de código pinta um pouco além da altura pedida.
                     div().pl_1().pr_2().py_2().overflow_hidden().child(content),
                 )
-                .children(self.render_diagram(index, block))
+                .children(self.render_diagram(index, block, cx))
                 .when(collapsible, |this| {
                     this.child(
                         div()

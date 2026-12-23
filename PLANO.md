@@ -165,8 +165,8 @@ Tema escuro em tons de cinza neutro, com um gradiente **roxo → azul** usado s�
 - [x] Configurações em seções; diagramas Mermaid
 - [x] Área Docs (guias e novidades)
 - [x] Sumário, destaques com tipo, progresso no checklist e modelos de diagrama
-- [ ] Tabela com tipos de coluna (data, seleção, caixa), filtro e ordem; depois kanban, calendário e gráficos
-- [ ] Editor visual de fluxograma
+- [x] Tabela com tipos de coluna (número, data, seleção, caixa), filtro e ordem; quadro (kanban), calendário e gráficos como visões da mesma tabela. *(as células continuam sendo texto; tipos e visão ficam em `columns` e em chaves do bloco, e no Markdown num comentário antes da tabela)*
+- [x] Editor visual de fluxograma, sobre o desenho do Mermaid. *(o código continua sendo o que fica guardado, então as posições são automáticas; grupos e estilos só pelo código)*
 - [x] IA pelos apps instalados (Claude Code, Codex, Gemini CLI, Antigravity) ou por chave de API: texto selecionado, `/ia`, perguntar às páginas, organizar
 - [x] Sincronizar entre dispositivos da mesma conta Google e compartilhar cópias de leitura (falta testar com o Drive real: precisa do cliente OAuth)
 

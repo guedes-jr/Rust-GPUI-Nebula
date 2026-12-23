@@ -16,7 +16,7 @@ impl PageEditor {
         };
         if self.rows[index].block.kind == BlockKind::Table {
             // Vindo de cima entra na primeira linha; de baixo, na última.
-            let last = self.rows[index].block.cells.len().saturating_sub(1);
+            let last = self.rows[index].order.last().copied().unwrap_or(0);
             let r = if offset.is_some() { 0 } else { last };
             self.focus_cell(id, r, 0, window, cx);
             return;
@@ -39,7 +39,10 @@ impl PageEditor {
         let mut next = index + direction;
         while next >= 0 && (next as usize) < self.rows.len() {
             let row = &self.rows[next as usize];
-            let reachable = row.block.kind.has_text() || row.block.kind == BlockKind::Table;
+            // Quadro, calendário e gráfico não têm onde pôr o cursor.
+            let reachable = row.block.kind.has_text()
+                || (row.block.kind == BlockKind::Table
+                    && row.block.table.view == nebula_model::TableView::Table);
             if reachable && !hidden[next as usize] {
                 return Some(row.block.id);
             }
@@ -421,6 +424,17 @@ impl PageEditor {
             return;
         }
         self.sync(window, cx);
+        // Numa tabela o cursor fica na célula, se ela ainda existir.
+        if let Some((id, r, c)) = self.table_cursor
+            && focused == Some(id)
+            && let Some(row) = self.row(id)
+        {
+            let there = row.block.cells.get(r).is_some_and(|cells| c < cells.len());
+            let (r, c) = if there { (r, c) } else { (0, 0) };
+            self.focus_cell(id, r, c, window, cx);
+            self.changed(cx);
+            return;
+        }
         let target = focused
             .filter(|id| self.row(*id).is_some_and(|row| row.block.kind.has_text()))
             .or_else(|| self.text_rows().last().map(|row| row.block.id));

@@ -30,6 +30,8 @@
 *.keychain
 *.keychain-db
 *.pem
+client_secret*.json
+google-oauth.json
 *.key
 
 # Sistema e editores

@@ -6,9 +6,13 @@ use super::*;
 impl PageEditor {
     // Blocos de código
 
-    /// Um campo auxiliar (link ou nome de arquivo) está aberto: as teclas são dele.
+    /// Um campo auxiliar (link, nome de arquivo, menu de tabela) está aberto: as teclas são dele.
     pub(super) fn side_input_open(&self) -> bool {
-        self.link_edit.is_some() || self.filename_edit.is_some()
+        self.link_edit.is_some()
+            || self.filename_edit.is_some()
+            || self.cell_picker.is_some()
+            || self.column_menu.is_some()
+            || self.flow.as_ref().is_some_and(|flow| flow.typing)
     }
 
     pub(super) fn edit_filename(

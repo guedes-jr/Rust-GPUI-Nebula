@@ -719,3 +719,100 @@ fn merging_keeps_the_edits_of_both_sides() {
     );
     assert!(b.merge(b"lixo").is_err());
 }
+
+#[test]
+fn typed_columns_follow_the_cells() {
+    use crate::table::{ColumnKind, TableView};
+    let mut doc = PageDoc::new();
+    let cells = [
+        vec!["Nome".to_string(), "Prazo".into()],
+        vec!["Site".into(), "22/12/2026".into()],
+        vec!["App".into(), "depois".into()],
+    ];
+    let id = doc.insert_table(1, &cells).unwrap();
+    assert!(doc.block(id).unwrap().table.is_plain());
+
+    doc.set_column_kind(id, 1, ColumnKind::Date).unwrap();
+    let block = doc.block(id).unwrap();
+    assert_eq!(block.cells[1][1], "2026-12-22");
+    assert_eq!(block.cells[2][1], "depois", "o que não é data fica");
+    assert_eq!(block.table.kind(1), ColumnKind::Date);
+    assert!(doc.plain_text().contains("22/12/2026"));
+
+    doc.update_table(id, |setup| {
+        setup.view = TableView::Calendar;
+        setup.date = setup.columns[1].id.clone();
+        setup.sort = setup.columns[1].id.clone();
+    })
+    .unwrap();
+    // Uma coluna nova antes dela não troca a coluna escolhida.
+    doc.insert_table_column(id, 0).unwrap();
+    let table = doc.block(id).unwrap().table;
+    assert_eq!(table.columns.len(), 3);
+    assert_eq!(table.date_column(), Some(2));
+    assert_eq!(table.sort_column(), Some(2));
+    doc.delete_table_column(id, 2).unwrap();
+    let table = doc.block(id).unwrap().table;
+    assert_eq!(table.date_column(), None);
+    assert_eq!(table.sort_column(), None);
+
+    let copy = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+    assert_eq!(copy.block(id), doc.block(id));
+}
+
+#[test]
+fn typed_tables_survive_markdown() {
+    use crate::{
+        markdown::{parse_markdown, to_markdown},
+        table::{TableSetup, TableView},
+    };
+    let (mut cells, mut setup) = TableSetup::preset(TableView::Board);
+    cells.push(vec![
+        "Site".into(),
+        "Feito --> já".into(),
+        "2026-12-22".into(),
+    ]);
+    setup.columns[1].options.push("Feito --> já".into());
+    let mut doc = PageDoc::new();
+    let id = doc.insert_table_with(0, &cells, &setup).unwrap();
+    let block = doc.block(id).unwrap();
+    assert_eq!(block.table, setup);
+    let markdown = to_markdown(std::slice::from_ref(&block));
+    let read = PageDoc::from_parsed(&parse_markdown(&markdown)).blocks();
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].table, setup);
+    assert_eq!(read[0].cells, cells);
+    // Um comentário estragado não atrapalha a tabela.
+    let broken = markdown.replacen('{', "", 1);
+    let read = PageDoc::from_parsed(&parse_markdown(&broken)).blocks();
+    assert!(read[0].table.is_plain());
+    assert_eq!(read[0].cells, cells);
+}
+
+#[test]
+fn edits_to_column_and_cells_merge() {
+    use crate::table::ColumnKind;
+    let mut doc = PageDoc::new();
+    let id = doc
+        .insert_table(
+            0,
+            &[
+                vec!["a".to_string(), "b".into()],
+                vec!["".into(), "".into()],
+            ],
+        )
+        .unwrap();
+    doc.set_column_kind(id, 0, ColumnKind::Number).unwrap();
+    let mut other = PageDoc::from_snapshot(&doc.snapshot()).unwrap();
+    doc.insert_table_column(id, 0).unwrap();
+    other.set_column_kind(id, 1, ColumnKind::Checkbox).unwrap();
+    other.set_cell(id, 1, 0, "7").unwrap();
+    doc.merge(&other.snapshot()).unwrap();
+    let block = doc.block(id).unwrap();
+    assert_eq!(block.cells[1], ["", "7", ""]);
+    let kinds: Vec<ColumnKind> = block.table.columns.iter().map(|c| c.kind).collect();
+    assert_eq!(
+        kinds,
+        [ColumnKind::Text, ColumnKind::Number, ColumnKind::Checkbox]
+    );
+}
