@@ -807,7 +807,7 @@ impl PageEditor {
         else {
             return empty_view("Nada para mostrar ainda. Preencha as linhas em “Tabela”.");
         };
-        let room = (f32::from(self.column_width) - 130.).max(200.);
+        let room = (self.content_width(index) - 34.).max(120.);
         let scale = (room / width).min(1.);
         div()
             .id(("chart", index))

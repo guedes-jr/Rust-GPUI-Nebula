@@ -591,6 +591,35 @@ async fn dragging_to_the_side_makes_columns(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn columns_use_the_room_beside_the_text(cx: &mut TestAppContext) {
+    let mut doc = PageDoc::with_blocks(&[
+        (BlockKind::Paragraph, 0, "A"),
+        (BlockKind::Paragraph, 0, "B"),
+        (BlockKind::Paragraph, 0, "C"),
+    ]);
+    let ids: Vec<BlockId> = doc.blocks().iter().map(|block| block.id).collect();
+    doc.move_beside(ids[1], ids[0]).unwrap();
+    let (window, editor) = open(cx, doc);
+    // Num texto estreito, sobra espaço dos lados na janela de teste.
+    editor.update(cx, |editor, cx| editor.set_column_width(400., cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let page = window.find("page-editor").bounds();
+        let group = window.find(("columns", 0usize)).bounds();
+        let alone = window.find(("frame", 2usize)).bounds();
+        assert!(group.size.width > alone.size.width * 1.5, "{group:?}");
+        assert!(
+            group.left() >= page.left() && group.right() <= page.right(),
+            "cabe na janela: {group:?} {page:?}"
+        );
+        let column = window.find(("column", 0usize)).bounds().size.width;
+        assert_eq!(column, window.find(("column", 1usize)).bounds().size.width);
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
 async fn enter_in_a_column_stays_in_the_column(cx: &mut TestAppContext) {
     let mut doc = PageDoc::with_blocks(&[
         (BlockKind::Paragraph, 0, "A"),

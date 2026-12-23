@@ -86,6 +86,12 @@ const HANDLE_GUTTER: f32 = 28.;
 /// borda da coluna (é onde a alça do bloco ao lado fica), então o vão visível
 /// é `COLUMN_GAP + HANDLE_GUTTER`.
 const COLUMN_GAP: f32 = 16.;
+/// Quanto um grupo pode passar da largura do texto, por coluna além da
+/// primeira (até onde a janela deixar): cada coluna fica quase tão larga
+/// quanto um bloco sozinho.
+const COLUMN_GROWTH: f32 = 560.;
+/// Margens laterais da coluna de texto (`px_12` dos dois lados).
+const PAGE_MARGINS: f32 = 96.;
 /// Fração do bloco, à direita, que recebe um bloco arrastado para o lado.
 const BESIDE_ZONE: f32 = 0.25;
 
@@ -232,6 +238,8 @@ pub struct PageEditor {
     footer: Option<AnyView>,
     /// Largura máxima da coluna de texto.
     column_width: Pixels,
+    /// Largura da área da página no último desenho; zero antes do primeiro.
+    viewport_width: Pixels,
     /// Numeração das listas, calculada uma vez por frame.
     numbers: Vec<Option<u32>>,
     /// Blocos dentro de toggles recolhidos, calculado uma vez por frame.
@@ -283,6 +291,7 @@ impl PageEditor {
             header: None,
             footer: None,
             column_width: px(DEFAULT_COLUMN_WIDTH),
+            viewport_width: px(0.),
             numbers: Vec::new(),
             hidden: Vec::new(),
             groups: Vec::new(),
@@ -582,6 +591,51 @@ impl PageEditor {
         cx.notify();
     }
 
+    /// Largura máxima do bloco `index` com as margens. Os grupos de colunas
+    /// passam da largura do texto.
+    fn item_width(&self, index: usize) -> Pixels {
+        let extra = self
+            .group_at(index)
+            .map_or(0, |group| group.columns.len().saturating_sub(1));
+        self.column_width + px(COLUMN_GROWTH) * extra as f32
+    }
+
+    fn group_at(&self, index: usize) -> Option<&nebula_model::ColumnGroup> {
+        let group = self.group_of.get(index).copied().flatten()?;
+        self.groups.get(group)
+    }
+
+    /// Espaço que o conteúdo do bloco `index` tem de verdade, para desenhos
+    /// que são escalados antes do layout.
+    fn content_width(&self, index: usize) -> f32 {
+        let mut width = self.item_width(index);
+        if self.viewport_width > px(0.) {
+            width = width.min(self.viewport_width);
+        }
+        let width = f32::from(width) - PAGE_MARGINS;
+        match self.group_at(index) {
+            Some(group) => {
+                let count = group.columns.len() as f32;
+                (width - COLUMN_GAP * (count - 1.)) / count - HANDLE_GUTTER
+            }
+            None => width,
+        }
+    }
+
+    /// A janela mudou de largura: refaz os desenhos escalados.
+    fn track_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |this, _, cx| {
+            let width = this.list_state.viewport_bounds().size.width;
+            if width != this.viewport_width {
+                this.viewport_width = width;
+                if !this.diagrams.is_empty() || !this.charts.is_empty() {
+                    this.list_state.remeasure();
+                    cx.notify();
+                }
+            }
+        });
+    }
+
     /// Um item da lista: cabeçalho, bloco ou rodapé.
     fn render_item(
         &mut self,
@@ -641,7 +695,7 @@ impl PageEditor {
                 }),
             )
             .child(
-                div().w_full().max_w(self.column_width).px_12().child(
+                div().w_full().max_w(self.item_width(index)).px_12().child(
                     div()
                         .on_mouse_down(
                             MouseButton::Left,

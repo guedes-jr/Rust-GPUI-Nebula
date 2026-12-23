@@ -108,7 +108,7 @@ impl PageEditor {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let drawing = self.diagrams.get(&block.id)?;
-        let room = (f32::from(self.column_width) - 160.).max(200.);
+        let room = (self.content_width(index) - 64.).max(120.);
         let picture = drawing.picture.as_ref().map(|picture| {
             let (width, height) = (picture.width, picture.height);
             let scale = (room / width).min(MAX_HEIGHT / height).min(1.);

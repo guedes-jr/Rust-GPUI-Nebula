@@ -548,6 +548,7 @@ impl PageEditor {
 
 impl Render for PageEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.track_viewport(window, cx);
         let lightbox = self.render_lightbox(window, cx);
         // Numeração das listas: conta por nível; outro tipo de bloco no mesmo
         // nível (ou acima) recomeça a contagem.

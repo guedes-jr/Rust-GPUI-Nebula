@@ -1,5 +1,10 @@
 # Novidades
 
+## 0.1.7 — 23/12/2026
+
+**Melhorado**
+- Blocos lado a lado ocupam também o espaço vazio dos lados da página, em vez de se espremer na largura do texto
+
 ## 0.1.6 — 23/12/2026
 
 **Corrigido**

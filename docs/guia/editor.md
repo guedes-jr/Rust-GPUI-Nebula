@@ -13,7 +13,7 @@ Cada parágrafo, título, imagem ou código é um bloco.
 | Criar um bloco de código | Três crases |
 | Escrever depois de um código, tabela ou imagem | Clique no espaço vazio abaixo, ou `⌘Enter` (`Ctrl+Enter`) dentro do código |
 | Mover um bloco | Arraste a alça ⋮⋮ à esquerda dele |
-| Pôr dois blocos lado a lado | Arraste um para a borda do outro |
+| Pôr dois blocos lado a lado | Arraste um para a borda direita do outro. Eles usam também o espaço vazio dos lados da página |
 | Selecionar o bloco | `Esc` |
 
 ## Texto

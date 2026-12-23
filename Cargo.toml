@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.6"
+version = "0.1.7"
 edition = "2024"
 license = "MIT"
 publish = false
@@ -65,6 +65,9 @@ unsafe_code = "deny"
 all = { level = "warn", priority = -1 }
 
 [profile.dev]
+# Só arquivo e linha nos erros: a target/ cresce bem menos. Para usar um
+# depurador passo a passo, troque por "full".
+debug = "line-tables-only"
 # GPUI fica bem mais fluido com as dependências otimizadas mesmo em debug.
 [profile.dev.package."*"]
 opt-level = 2
