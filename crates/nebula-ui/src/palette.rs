@@ -28,6 +28,7 @@ pub(crate) enum Command {
     CopyMarkdown,
     History,
     Share,
+    AiChat,
     AiPage,
     AiAsk,
     AiOrganize,
@@ -39,7 +40,7 @@ pub(crate) enum Command {
 }
 
 impl Command {
-    pub(crate) const ALL: [Command; 21] = [
+    pub(crate) const ALL: [Command; 22] = [
         Command::NewPage,
         Command::NewTab,
         Command::CloseTab,
@@ -53,6 +54,7 @@ impl Command {
         Command::CopyMarkdown,
         Command::History,
         Command::Share,
+        Command::AiChat,
         Command::AiPage,
         Command::AiAsk,
         Command::AiOrganize,
@@ -78,6 +80,7 @@ impl Command {
             Command::CopyMarkdown => "Copiar página como Markdown",
             Command::History => "Histórico da página",
             Command::Share => "Compartilhar página…",
+            Command::AiChat => "IA: abrir o chat",
             Command::AiPage => "IA: pedir algo sobre esta página",
             Command::AiAsk => "IA: perguntar às páginas",
             Command::AiOrganize => "IA: organizar as páginas",
@@ -105,6 +108,7 @@ impl Command {
             Command::CopyMarkdown => "clipboard area de transferencia md",
             Command::History => "versoes anteriores restaurar voltar",
             Command::Share => "enviar google drive link email",
+            Command::AiChat => "conversar assistente copilot criar alterar claude codex gemini",
             Command::AiPage => "resumir melhorar traduzir claude codex gemini",
             Command::AiAsk => "pergunta busca claude codex gemini",
             Command::AiOrganize => "titulos hierarquia duplicadas claude codex gemini",
@@ -170,6 +174,13 @@ impl Command {
             | Command::Docs
             | Command::WhatsNew
             | Command::Settings => "",
+            Command::AiChat => {
+                if mac {
+                    "⌘J"
+                } else {
+                    "Ctrl+J"
+                }
+            }
             Command::ToggleSidebar => {
                 if mac {
                     "⌘\\"

@@ -1,6 +1,6 @@
 # Conectar uma IA
 
-Use o programa de IA que você já tem, ou uma chave de API. O Nebula só envia texto quando você pede, e mostra antes o que vai e para onde.
+Use o programa de IA que você já tem, ou uma chave de API. O Nebula só envia texto quando você pede, e diz para onde vai.
 
 ## Com um programa instalado
 
@@ -30,7 +30,25 @@ O uso é cobrado à parte pelo serviço.
 
 A chave é conferida e fica no chaveiro do sistema, nunca nos seus backups.
 
-## Usar
+## Conversar no chat
+
+Clique no ícone ao lado da busca, ou aperte `⌘J` (`Ctrl+J` no Linux), e peça com as suas palavras. Por exemplo:
+
+- "Transforme esta lista numa tabela com prazo e responsável"
+- "Crie uma subpágina com o passo a passo do deploy"
+- "Junte as páginas sobre clientes dentro de uma página nova"
+- "Quais tarefas ainda estão pendentes nas minhas páginas?"
+
+A IA pode criar, alterar, renomear, mover, favoritar e excluir páginas, e trocar ícone e capa.
+
+- **As mudanças valem na hora.** Clique em **Desfazer** embaixo da resposta para voltar tudo ao que era. Se você editou a página depois, use o [histórico](docs:backup).
+- **Páginas excluídas vão para a lixeira.** A IA não apaga nada de vez.
+- **O que é enviado:** o seu pedido, a conversa, os títulos das páginas, a página aberta e as outras que a IA precisar ler. Clique no nome da página, embaixo do campo, para não mandar a página aberta.
+- `Enter` envia e `Shift+Enter` quebra a linha.
+
+A última conversa fica guardada neste computador até você clicar em **Nova conversa**.
+
+## Pedir sobre um trecho
 
 | Para | Faça |
 |---|---|
@@ -41,4 +59,4 @@ A chave é conferida e fica no chaveiro do sistema, nunca nos seus backups.
 | Perguntar às suas páginas | `⌘K` → "IA: perguntar às páginas" |
 | Arrumar títulos e pastas | `⌘K` → "IA: organizar as páginas" |
 
-Nada muda até você aceitar. No texto, a versão anterior fica no [histórico](docs:backup).
+Nestes pedidos, nada muda até você aceitar. No texto, a versão anterior fica no [histórico](docs:backup).

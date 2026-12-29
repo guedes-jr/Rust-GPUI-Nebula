@@ -21,7 +21,7 @@ mod perf;
 pub(crate) mod tests;
 
 pub use self::{
-    ai::{AiPlacement, AiTarget},
+    ai::{AiPlacement, AiTarget, BlockEdit},
     links::PageRef,
 };
 

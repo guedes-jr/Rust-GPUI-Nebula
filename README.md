@@ -36,8 +36,8 @@ mesmos dados como quadro, calendário ou gráfico.
 ![Área Docs com o guia de primeiros passos](docs/imagens/docs.webp)
 
 E mais: busca em tudo com `⌘K`, histórico de versões, backup automático,
-sincronização e compartilhamento pelo Google Drive, IA (Claude, OpenAI ou Gemini) e
-importação e exportação em Markdown, HTML e PDF.
+sincronização e compartilhamento pelo Google Drive, IA (Claude, OpenAI ou Gemini) com um
+chat que cria e altera páginas, e importação e exportação em Markdown, HTML e PDF.
 
 ## Rodando
 

@@ -3,7 +3,10 @@
 
 use std::ops::Range;
 
-use nebula_model::{DocResult, Merged, Span, markdown::parse_markdown};
+use nebula_model::{
+    DocResult, MAX_INDENT, Merged, Span,
+    markdown::{ParsedBlock, parse_markdown},
+};
 
 use super::*;
 
@@ -26,6 +29,26 @@ pub enum AiPlacement {
     Replace,
     /// Em blocos novos, depois do bloco.
     Below,
+}
+
+/// Uma mudança pedida pela IA no chat, em blocos.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockEdit {
+    /// Põe Markdown depois do bloco e dos filhos dele, ou, com `inside`, como
+    /// primeiro filho dele.
+    After {
+        block: BlockId,
+        inside: bool,
+        text: String,
+    },
+    Start(String),
+    End(String),
+    /// Troca os blocos por Markdown.
+    Replace {
+        blocks: Vec<BlockId>,
+        text: String,
+    },
+    Delete(Vec<BlockId>),
 }
 
 impl AiTarget {
@@ -164,6 +187,78 @@ impl PageEditor {
         self.sync(window, cx);
         self.changed(cx);
         result.is_ok()
+    }
+
+    /// Faz uma mudança do chat, num passo só de desfazer. `Ok(false)` se um dos
+    /// blocos não existe mais ou o texto está vazio.
+    pub fn edit_blocks(
+        &mut self,
+        edit: &BlockEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> DocResult<bool> {
+        let known = |id: &BlockId| self.row_index(*id).is_some();
+        let (text, exists) = match edit {
+            BlockEdit::After { block, text, .. } => (Some(text), known(block)),
+            BlockEdit::Start(text) | BlockEdit::End(text) => (Some(text), true),
+            BlockEdit::Replace { blocks, text } => {
+                (Some(text), !blocks.is_empty() && blocks.iter().all(known))
+            }
+            BlockEdit::Delete(blocks) => (None, !blocks.is_empty() && blocks.iter().all(known)),
+        };
+        let parsed = text.map(|text| parse_markdown(text)).unwrap_or_default();
+        if !exists || (text.is_some() && parsed.is_empty()) {
+            return Ok(false);
+        }
+        self.doc.checkpoint();
+        let result = self.write_blocks(edit, parsed);
+        self.doc.checkpoint();
+        self.pending_focus = None;
+        self.sync(window, cx);
+        self.changed(cx);
+        result.map(|()| true)
+    }
+
+    fn write_blocks(&mut self, edit: &BlockEdit, mut parsed: Vec<ParsedBlock>) -> DocResult<()> {
+        // O texto novo começa no nível do lugar onde entra.
+        let mut set_indent = |base: u8| {
+            let least = parsed.iter().map(|block| block.indent).min().unwrap_or(0);
+            for block in &mut parsed {
+                block.indent = (block.indent - least + base).min(MAX_INDENT);
+            }
+        };
+        match edit {
+            BlockEdit::After { block, inside, .. } => {
+                let Some(range) = self.doc.subtree(*block) else {
+                    return Ok(());
+                };
+                set_indent(self.rows[range.start].block.indent + u8::from(*inside));
+                let at = if *inside { range.start + 1 } else { range.end };
+                let ids = self.doc.insert_parsed(at, &parsed)?;
+                self.doc.adopt_column(&ids, *block)
+            }
+            BlockEdit::Start(_) => self.doc.insert_parsed(0, &parsed).map(|_| ()),
+            BlockEdit::End(_) => {
+                // Um parágrafo vazio no fim dá lugar ao texto.
+                let blank = self.rows.last().map(|row| &row.block).filter(|block| {
+                    block.kind == BlockKind::Paragraph
+                        && block.text.trim().is_empty()
+                        && block.column.is_none()
+                });
+                let blank = blank.map(|block| block.id);
+                self.doc.insert_parsed(self.rows.len(), &parsed)?;
+                blank.map_or(Ok(()), |id| self.doc.delete(id))
+            }
+            BlockEdit::Replace { blocks, .. } => {
+                let first = blocks[0];
+                let index = self.row_index(first).unwrap_or(0);
+                set_indent(self.rows[index].block.indent);
+                let ids = self.doc.insert_parsed(index, &parsed)?;
+                self.doc.adopt_column(&ids, first)?;
+                blocks.iter().try_for_each(|id| self.doc.delete(*id))
+            }
+            BlockEdit::Delete(blocks) => blocks.iter().try_for_each(|id| self.doc.delete(*id)),
+        }
     }
 
     /// Junta as edições de outro dispositivo; o cursor fica onde está.

@@ -35,6 +35,7 @@ actions!(
     workspace,
     [
         ToggleSidebar,
+        ToggleAiChat,
         NewPage,
         GoBack,
         GoForward,
@@ -114,6 +115,8 @@ pub struct Workspace {
     pub(crate) covers: crate::cover_picker::CoverState,
     /// As conexões com IA.
     pub(crate) ai: crate::ai::AiState,
+    /// A conversa com a IA.
+    pub(crate) chat: crate::chat::ChatState,
     /// A sincronização entre dispositivos.
     pub(crate) sync: crate::sync::SyncState,
     /// O painel aberto sobre a janela (histórico, IA, compartilhar).
@@ -234,6 +237,7 @@ impl Workspace {
             unreadable: HashMap::new(),
             dirty_content: HashSet::new(),
             ai: crate::ai::AiState::new(window, cx),
+            chat: crate::chat::ChatState::new(window, cx),
             sync: crate::sync::SyncState::idle(),
             dialog: None,
             dialog_focus: cx.focus_handle(),
@@ -254,6 +258,7 @@ impl Workspace {
         this.start_backups(cx);
         this.start_updates(cx);
         this.start_ai(cx);
+        this.start_chat();
         this.start_sync(window, cx);
         this
     }

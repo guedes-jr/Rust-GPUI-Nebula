@@ -7,7 +7,7 @@ use gpui_kit::{
 use nebula_editor::{EditLink, ToggleBold, ToggleCode, ToggleItalic, ToggleStrike};
 use nebula_ui::{
     ActivateTab, CloseTab, GoBack, GoForward, Launch, NewPage, NewTab, NextTab, OpenSettings,
-    OpenTrash, PreviousTab, ToggleCommandPalette, ToggleSidebar, WORKSPACE_CONTEXT,
+    OpenTrash, PreviousTab, ToggleAiChat, ToggleCommandPalette, ToggleSidebar, WORKSPACE_CONTEXT,
 };
 
 actions!(nebula, [Quit]);
@@ -34,6 +34,7 @@ fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(keys::QUIT, Quit, None),
         KeyBinding::new(keys::TOGGLE_SIDEBAR, ToggleSidebar, Some(WORKSPACE_CONTEXT)),
+        KeyBinding::new(keys::AI_CHAT, ToggleAiChat, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::NEW_PAGE, NewPage, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::GO_BACK, GoBack, Some(WORKSPACE_CONTEXT)),
         KeyBinding::new(keys::GO_FORWARD, GoForward, Some(WORKSPACE_CONTEXT)),
@@ -69,6 +70,7 @@ fn bind_keys(cx: &mut App) {
 mod keys {
     pub const QUIT: &str = "cmd-q";
     pub const TOGGLE_SIDEBAR: &str = "cmd-\\";
+    pub const AI_CHAT: &str = "cmd-j";
     pub const NEW_PAGE: &str = "cmd-n";
     pub const GO_BACK: &str = "cmd-[";
     pub const GO_FORWARD: &str = "cmd-]";
@@ -91,6 +93,7 @@ mod keys {
 mod keys {
     pub const QUIT: &str = "ctrl-q";
     pub const TOGGLE_SIDEBAR: &str = "ctrl-\\";
+    pub const AI_CHAT: &str = "ctrl-j";
     pub const NEW_PAGE: &str = "ctrl-n";
     pub const GO_BACK: &str = "alt-left";
     pub const GO_FORWARD: &str = "alt-right";
@@ -128,6 +131,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Buscar páginas e comandos", ToggleCommandPalette),
             MenuItem::separator(),
             MenuItem::action("Mostrar/ocultar sidebar", ToggleSidebar),
+            MenuItem::action("Chat com a IA", ToggleAiChat),
             MenuItem::separator(),
             MenuItem::action("Voltar", GoBack),
             MenuItem::action("Avançar", GoForward),

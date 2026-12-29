@@ -137,6 +137,7 @@ fn shortcuts() -> Vec<(&'static str, &'static str)> {
         ("Nova aba / fechar aba", pick("⌘T / ⌘W", "Ctrl+T / Ctrl+W")),
         ("Voltar / avançar", pick("⌘[ / ⌘]", "Alt+← / Alt+→")),
         ("Mostrar/ocultar sidebar", pick("⌘\\", "Ctrl+\\")),
+        ("Chat com a IA", pick("⌘J", "Ctrl+J")),
         (
             "Negrito / itálico / código",
             pick("⌘B / ⌘I / ⌘E", "Ctrl+B / Ctrl+I / Ctrl+E"),

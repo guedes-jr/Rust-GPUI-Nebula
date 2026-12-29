@@ -9,6 +9,7 @@ mod ai;
 pub mod assets;
 mod backup;
 mod blocking;
+mod chat;
 mod chrome;
 mod cover;
 mod cover_picker;
@@ -34,7 +35,7 @@ pub use assets::Assets;
 pub use launch::Launch;
 pub use workspace::{
     ActivateTab, CloseTab, GoBack, GoForward, NewPage, NewTab, NextTab, OpenSettings, OpenTrash,
-    PreviousTab, ToggleCommandPalette, ToggleSidebar, Workspace,
+    PreviousTab, ToggleAiChat, ToggleCommandPalette, ToggleSidebar, Workspace,
 };
 
 /// Contexto de teclado da view raiz, para os atalhos em `nebula-app`.

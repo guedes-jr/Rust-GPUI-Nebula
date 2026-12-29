@@ -1445,3 +1445,92 @@ async fn callouts_have_types(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(tone(cx), (BlockKind::Callout, nebula_model::Tone::Danger));
 }
+
+#[gpui_kit::test]
+async fn chat_edits_keep_nesting_and_columns(cx: &mut TestAppContext) {
+    let doc = PageDoc::from_parsed(&nebula_model::markdown::parse_markdown(
+        "- a\n  - filho\n- b\n\nesquerda\n\ndireita",
+    ));
+    let (window, editor) = open(cx, doc);
+    let edit = |cx: &mut TestAppContext, edit: BlockEdit| {
+        cx.update_window(window.into(), |_, window, cx| {
+            let done = editor.update(cx, |editor, cx| editor.edit_blocks(&edit, window, cx));
+            window.render_frame(cx);
+            done.unwrap()
+        })
+        .unwrap()
+    };
+    let ids: Vec<BlockId> = editor.update(cx, |editor, _| {
+        let ids: Vec<BlockId> = editor.doc().blocks().iter().map(|block| block.id).collect();
+        editor.doc_mut().move_beside(ids[4], ids[3]).unwrap();
+        ids
+    });
+    let text = |text: &str| text.to_string();
+    // Depois de "a" quer dizer depois do filho dele; dentro, antes do filho.
+    assert!(edit(
+        cx,
+        BlockEdit::After {
+            block: ids[0],
+            inside: false,
+            text: text("- depois")
+        }
+    ));
+    assert!(edit(
+        cx,
+        BlockEdit::After {
+            block: ids[0],
+            inside: true,
+            text: text("- dentro")
+        }
+    ));
+    assert!(edit(
+        cx,
+        BlockEdit::Replace {
+            blocks: vec![ids[1]],
+            text: text("- novo\n  - neto")
+        }
+    ));
+    // Na coluna da direita, o texto novo continua nela.
+    assert!(edit(
+        cx,
+        BlockEdit::Replace {
+            blocks: vec![ids[4]],
+            text: text("# Um\n\ndois")
+        }
+    ));
+    assert!(edit(cx, BlockEdit::Start(text("começo"))));
+    assert!(edit(cx, BlockEdit::End(text("fim"))));
+    assert!(edit(cx, BlockEdit::Delete(vec![ids[2]])));
+    // Um bloco que não existe mais, ou nada para escrever: não muda nada.
+    assert!(!edit(cx, BlockEdit::Delete(vec![ids[2]])));
+    assert!(!edit(cx, BlockEdit::End(text("  "))));
+
+    let found: Vec<(String, u8, Option<u8>)> = editor.read_with(cx, |editor, _| {
+        editor
+            .doc()
+            .blocks()
+            .into_iter()
+            .map(|block| {
+                (
+                    block.text,
+                    block.indent,
+                    block.column.map(|slot| slot.index),
+                )
+            })
+            .collect()
+    });
+    let expected = [
+        ("começo", 0, None),
+        ("a", 0, None),
+        ("dentro", 1, None),
+        ("novo", 1, None),
+        ("neto", 2, None),
+        ("depois", 0, None),
+        ("esquerda", 0, Some(0)),
+        ("Um", 0, Some(1)),
+        ("dois", 0, Some(1)),
+        ("fim", 0, None),
+    ]
+    .map(|(text, indent, column)| (text.to_string(), indent, column));
+    assert_eq!(found, expected);
+}

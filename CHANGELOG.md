@@ -1,5 +1,10 @@
 # Novidades
 
+## 0.1.10 — 29/12/2026
+
+**Novo**
+- Chat com a IA ao lado da página (`⌘J` ou o ícone ao lado da busca): peça para criar, alterar, mover ou excluir conteúdo em qualquer página, e desfaça cada resposta com um clique
+
 ## 0.1.9 — 29/12/2026
 
 **Novo**

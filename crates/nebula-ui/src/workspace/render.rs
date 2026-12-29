@@ -1,6 +1,8 @@
 //! Desenho da janela: barra de título, sidebar e a página aberta.
 
 use super::*;
+use crate::assets::LucideIcon;
+use gpui_kit::component::Selectable as _;
 
 impl Workspace {
     // Render
@@ -136,6 +138,21 @@ impl Workspace {
                             "Ctrl+K"
                         })),
                 )
+                .child(
+                    Button::new("toggle-ai-chat")
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(LucideIcon::Sparkles).text_color(color(ACCENT_VIOLET_SOFT)))
+                        .selected(self.chat.open)
+                        .tooltip(if cfg!(target_os = "macos") {
+                            "Chat com a IA (⌘J)"
+                        } else {
+                            "Chat com a IA (Ctrl+J)"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_ai_chat(&ToggleAiChat, window, cx)
+                        })),
+                )
                 .child(div().w_2())
                 .children(self.render_sync_status(cx))
                 .children(self.render_update_button(cx))
@@ -183,6 +200,7 @@ impl Render for Workspace {
             .key_context(WORKSPACE_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::toggle_sidebar))
+            .on_action(cx.listener(Self::toggle_ai_chat))
             .on_action(cx.listener(Self::new_root_page))
             .on_action(cx.listener(Self::go_back))
             .on_action(cx.listener(Self::go_forward))
@@ -199,9 +217,10 @@ impl Render for Workspace {
                 h_flex()
                     .flex_1()
                     .min_h_0()
-                    .when(self.sidebar_open, |this| {
-                        this.child(self.render_sidebar(cx))
-                    })
+                    .when(
+                        self.sidebar_open && !self.chat.hides_sidebar(window),
+                        |this| this.child(self.render_sidebar(cx)),
+                    )
                     .child(
                         v_flex()
                             .flex_1()
@@ -219,7 +238,8 @@ impl Render for Workspace {
                                 }
                                 None => self.render_no_pages(cx).into_any_element(),
                             }),
-                    ),
+                    )
+                    .when(self.chat.open, |this| this.child(self.render_chat(cx))),
             )
             .children(dialog)
             .children(palette)

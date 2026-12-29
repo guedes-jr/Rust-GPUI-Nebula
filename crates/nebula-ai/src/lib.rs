@@ -9,12 +9,14 @@
 //!   [`api`] e [`keys`].
 //!
 //! O texto das páginas vai como dado, a IA não recebe ferramentas e a resposta
-//! volta como texto: nada muda no workspace sem a pessoa aceitar.
+//! volta como texto. Nos pedidos sobre um trecho, nada muda sem a pessoa
+//! aceitar; no [`chat`], o app executa as ações pedidas e a pessoa pode desfazer.
 //!
 //! Tudo aqui bloqueia (processos, rede): quem usa roda numa thread à parte.
 
 pub mod api;
 pub mod apps;
+pub mod chat;
 pub mod keys;
 pub mod organize;
 pub mod tasks;

@@ -1,7 +1,8 @@
 //! A IA na interface: as conexões (nas configurações) e o painel de pedidos.
 //!
-//! Regras: nada é enviado antes de a pessoa clicar, o painel diz para onde e o
-//! que vai, e nada muda nas páginas antes de ela aceitar.
+//! Regras do painel: nada é enviado antes de a pessoa clicar, ele diz para onde e
+//! o que vai, e nada muda nas páginas antes de ela aceitar. O chat, que age
+//! sozinho e deixa desfazer, fica em `chat.rs`.
 
 use std::{
     path::PathBuf,
@@ -132,7 +133,7 @@ impl AiState {
     }
 
     /// "Claude Code (pessoal)", "Gemini (chave de API)".
-    fn destination(&self) -> Option<String> {
+    pub(crate) fn destination(&self) -> Option<String> {
         Some(match self.active()? {
             Choice::App(name) if name == "Claude Code" => match self.profile_name() {
                 Some(profile) => format!("{name} ({profile})"),
@@ -352,7 +353,7 @@ impl Workspace {
     }
 
     /// Manda `request` para a conexão escolhida.
-    fn ask_ai(
+    pub(crate) fn ask_ai(
         &mut self,
         request: Request,
         cancel: Arc<AtomicBool>,
@@ -604,8 +605,8 @@ impl Workspace {
         cx.notify();
     }
 
-    /// As páginas que parecem ter a resposta: as que casam com mais palavras.
-    pub(crate) fn find_sources(&mut self, question: &str, cx: &mut Context<Self>) {
+    /// As páginas que casam com mais palavras de `question`.
+    pub(crate) fn rank_pages(&self, question: &str) -> Vec<PageId> {
         let mut scores: Vec<(PageId, usize)> = Vec::new();
         let words = question
             .split(|c: char| !c.is_alphanumeric())
@@ -623,13 +624,19 @@ impl Workspace {
         }
         // A ordenação é estável: no empate, vale a ordem da busca.
         scores.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        scores.into_iter().map(|(id, _)| id).collect()
+    }
+
+    /// As páginas que parecem ter a resposta.
+    pub(crate) fn find_sources(&mut self, question: &str, cx: &mut Context<Self>) {
+        let pages = self.rank_pages(question);
         if let Some(panel) = self.ai_panel()
             && let Job::Ask { sources } = &mut panel.job
         {
-            *sources = scores
+            *sources = pages
                 .into_iter()
                 .take(MAX_SOURCES)
-                .map(|(id, _)| (id, true))
+                .map(|id| (id, true))
                 .collect();
             panel.status = if sources.is_empty() {
                 Status::Failed("Nenhuma página fala disso".into())
@@ -879,7 +886,11 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn connections_button(&self, label: &'static str, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn connections_button(
+        &self,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         Button::new("ai-connections")
             .ghost()
             .xsmall()
@@ -1037,7 +1048,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn page_label(&self, id: PageId) -> String {
+    pub(crate) fn page_label(&self, id: PageId) -> String {
         self.tree
             .get(id)
             .map_or("Página excluída".into(), |page| match &page.icon {
@@ -1291,7 +1302,7 @@ impl Workspace {
             .gap_5()
             .child(section(
                 "Inteligência artificial",
-                "Escolha uma. O Nebula só envia texto quando você pede, e mostra antes o que vai.",
+                "Escolha uma. O Nebula só envia texto quando você pede, e diz para onde vai.",
                 Vec::new(),
             ))
             .children(providers)

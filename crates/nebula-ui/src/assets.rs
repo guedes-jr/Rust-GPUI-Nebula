@@ -22,6 +22,18 @@ const EXTRA: &[(&str, &[u8])] = &[
         "icons/grip-vertical.svg",
         include_bytes!("../../../assets/icons/grip-vertical.svg"),
     ),
+    (
+        "icons/sparkles.svg",
+        include_bytes!("../../../assets/icons/sparkles.svg"),
+    ),
+    (
+        "icons/square-pen.svg",
+        include_bytes!("../../../assets/icons/square-pen.svg"),
+    ),
+    (
+        "icons/square.svg",
+        include_bytes!("../../../assets/icons/square.svg"),
+    ),
 ];
 
 /// Fonte de assets do Nebula. Passe para `Application::with_assets`.
@@ -63,6 +75,9 @@ mod tests {
             LucideIcon::Trash,
             LucideIcon::Pencil,
             LucideIcon::GripVertical,
+            LucideIcon::Sparkles,
+            LucideIcon::SquarePen,
+            LucideIcon::Square,
         ] {
             let path = icon.path();
             let loaded = Assets.load(&path).unwrap();

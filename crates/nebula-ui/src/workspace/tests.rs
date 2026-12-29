@@ -1500,6 +1500,184 @@ async fn organizing_applies_only_what_is_checked(cx: &mut TestAppContext) {
     });
 }
 
+fn chat(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    workspace: &Entity<Workspace>,
+    text: &str,
+) {
+    update(cx, window, workspace, |this, window, cx| {
+        this.open_chat(window, cx);
+        this.send_chat(text.into(), window, cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui_kit::test]
+async fn the_chat_changes_pages_and_undoes_it_all(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    with_ai(cx, &workspace, |request| {
+        assert!(
+            request
+                .prompt
+                .contains("Página aberta:\n<pagina numero=\"1\"")
+        );
+        // Primeiro lê outra página; com o resultado, age.
+        if !request.prompt.contains("<resultado>") {
+            return Ok("Vou ler.\n```nebula\n[{\"acao\":\"ler\",\"pagina\":2}]\n```".into());
+        }
+        assert!(request.prompt.contains("<pagina numero=\"2\""));
+        Ok(r##"Pronto, veja [Deploy](pagina:d).
+```nebula
+[{"acao":"criar_pagina","titulo":"Deploy","icone":"🚀","texto":"# Passos\n- um","dentro_de":1,"apelido":"d"},
+ {"acao":"trocar","pagina":1,"de":1,"texto":"Começo novo, com [Deploy](pagina:d)"},
+ {"acao":"inserir","pagina":1,"texto":"Fim novo"},
+ {"acao":"renomear","pagina":1,"titulo":"Casa"},
+ {"acao":"mover","pagina":3,"dentro_de":"d"},
+ {"acao":"excluir","pagina":2}]
+```"##
+            .into())
+    });
+    let before = saved(cx, &workspace);
+    let ids: Vec<PageId> = workspace.read_with(cx, |this, _| {
+        this.tree
+            .all()
+            .iter()
+            .filter(|page| !this.tree.is_hidden(page.id))
+            .map(|page| page.id)
+            .collect()
+    });
+    let text = active_text(cx, &workspace);
+    chat(cx, window, &workspace, "arrume tudo");
+
+    let tree = saved(cx, &workspace);
+    let new = tree.all().iter().find(|page| page.title == "Deploy");
+    let new = new.expect("a página nova").clone();
+    assert_eq!(new.parent, Some(ids[0]));
+    assert_eq!(new.icon.as_deref(), Some("🚀"));
+    assert_eq!(tree.get(ids[0]).unwrap().title, "Casa");
+    assert_eq!(tree.get(ids[2]).unwrap().parent, Some(new.id));
+    assert!(tree.get(ids[1]).unwrap().trashed);
+    let changed = active_text(cx, &workspace);
+    assert!(changed.starts_with("Começo novo, com Deploy"), "{changed}");
+    assert!(changed.trim_end().ends_with("Fim novo"), "{changed}");
+    workspace.read_with(cx, |this, cx| {
+        assert_eq!(this.title_input.read(cx).value().as_ref(), "Casa");
+        assert!(this.store.backlinks(new.id).unwrap().contains(&ids[0]));
+        assert_eq!(
+            this.store.versions(ids[0]).unwrap()[0].reason,
+            "Antes da IA"
+        );
+        let conversation = this.read_flag("ai.chat").unwrap();
+        assert!(conversation.contains("nebula://page/"), "{conversation}");
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("chat-undo", 1usize), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(active_text(cx, &workspace), text);
+    let tree = saved(cx, &workspace);
+    assert!(tree.get(new.id).unwrap().trashed);
+    let place = |tree: &PageTree| -> Vec<_> {
+        tree.all()
+            .iter()
+            .filter(|page| page.id != new.id)
+            .map(|page| (page.id, page.title.clone(), page.parent, page.trashed))
+            .collect()
+    };
+    assert_eq!(place(&tree), place(&before));
+}
+
+#[gpui_kit::test]
+async fn the_chat_reports_failed_actions_to_the_ai(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    with_ai(cx, &workspace, |request| {
+        if request.prompt.contains("FALHOU: leia a página antes") {
+            assert!(request.prompt.contains("FALHOU: não existe a página"));
+            return Ok("Não consegui.".into());
+        }
+        Ok(r#"```nebula
+[{"acao":"apagar_blocos","pagina":2,"de":1},{"acao":"excluir","pagina":99}]
+```"#
+            .into())
+    });
+    let before = saved(cx, &workspace);
+    chat(cx, window, &workspace, "apague");
+    assert_eq!(saved(cx, &workspace), before);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("chat-answer", 1usize)).visible());
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+async fn undoing_the_chat_keeps_later_edits(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    with_ai(cx, &workspace, |_| {
+        Ok(
+            "Feito.\n```nebula\n[{\"acao\":\"inserir\",\"pagina\":1,\"texto\":\"Da IA\"}]\n```"
+                .into(),
+        )
+    });
+    chat(cx, window, &workspace, "escreva");
+    write(cx, window, &workspace, "minha edição ");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(("chat-undo", 1usize), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let text = active_text(cx, &workspace);
+    assert!(
+        text.contains("minha edição") && text.contains("Da IA"),
+        "{text}"
+    );
+    workspace.read_with(cx, |this, _| {
+        assert!(this.notice.as_ref().unwrap().contains("histórico"));
+    });
+}
+
+#[gpui_kit::test]
+async fn the_chat_opens_from_the_title_bar_and_sends_with_enter(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    with_ai(cx, &workspace, |request| {
+        assert!(request.prompt.contains("não anexou"));
+        assert!(request.prompt.ends_with("Pedido da pessoa: oi"));
+        Ok("Olá!".into())
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("toggle-ai-chat", cx);
+        window.render_frame(cx);
+        assert!(window.find("ai-chat").visible());
+        window.click("chat-attach", cx);
+        window.render_frame(cx);
+        window.click("toggle-ai-chat", cx);
+        window.render_frame(cx);
+        window.click("toggle-ai-chat", cx);
+        window.render_frame(cx);
+        window.input("oi", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(("chat-answer", 1usize)).visible());
+        window.click("chat-new", cx);
+        window.render_frame(cx);
+        assert!(window.find("chat-suggestion-0").visible());
+    })
+    .unwrap();
+}
+
 /// Um Drive na memória, para dois workspaces.
 #[derive(Default)]
 struct FakeDrive(Vec<(nebula_sync::RemoteFile, Vec<u8>)>, usize);
