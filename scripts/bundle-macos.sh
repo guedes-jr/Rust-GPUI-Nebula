@@ -88,7 +88,10 @@ echo "› gerando $DMG"
 STAGE=$(mktemp -d)
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "Nebula" -srcfolder "$STAGE" -ov -format UDZO "$DMG" >/dev/null
+# O tamanho que o hdiutil calcula sozinho pode ficar curto ("Não resta espaço no
+# dispositivo"). A folga não pesa no .dmg, que é comprimido.
+SIZE_MB=$(($(du -sm "$STAGE" | cut -f1) * 3 / 2 + 50))
+hdiutil create -volname "Nebula" -srcfolder "$STAGE" -size "${SIZE_MB}m" -ov -format UDZO "$DMG" >/dev/null
 
 if [[ -n "${NEBULA_SIGN_IDENTITY:-}" ]]; then
   codesign --force --sign "$NEBULA_SIGN_IDENTITY" "$DMG"
