@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// Abaixo desta largura, o cabeçalho do código usa rótulos curtos.
+const COMPACT_HEADER: f32 = 480.;
+
 impl PageEditor {
     // Blocos de código
 
@@ -163,114 +166,143 @@ impl PageEditor {
                 .hover(|style| style.bg(color(BG_HOVER)).text_color(color(TEXT_PRIMARY)))
         };
         let copied = self.copied == Some(id);
+        // Os botões aparecem com o mouse sobre o bloco, ou enquanto em uso.
+        let in_use = copied
+            || self.language_picker == Some(id)
+            || matches!(&self.filename_edit, Some((editing, _, _)) if *editing == id);
+        let quiet = move |this: gpui_kit::Div| {
+            this.when(!in_use, |this| {
+                this.opacity(0.)
+                    .group_hover(format!("code-{index}"), |style| style.opacity(1.))
+            })
+        };
+        let named = !block.filename.is_empty();
+        // Numa coluna estreita os rótulos encurtam para caber numa linha só.
+        let compact = self.content_width(index) < COMPACT_HEADER;
         h_flex()
             // Numa coluna estreita os botões descem para uma segunda linha.
             .flex_wrap()
             .px_2()
             .py_1()
             .gap_1()
-            .border_b_1()
-            .border_color(color(BORDER_SUBTLE))
             .text_xs()
             .child(
-                button("code-language")
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.language_picker = (this.language_picker != Some(id)).then_some(id);
-                            cx.notify();
-                        }),
-                    )
-                    .child(div().size(px(8.)).rounded_full().bg(accent_gradient()))
-                    .child(language_label(&block.lang).to_string())
-                    .child(Icon::new(IconName::ChevronDown).xsmall()),
+                quiet(div()).child(
+                    button("code-language")
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.language_picker =
+                                    (this.language_picker != Some(id)).then_some(id);
+                                cx.notify();
+                            }),
+                        )
+                        .child(div().size(px(8.)).rounded_full().bg(accent_gradient()))
+                        .child(language_label(&block.lang).to_string())
+                        .child(Icon::new(IconName::ChevronDown).xsmall()),
+                ),
             )
-            .child(match &self.filename_edit {
-                Some((editing, input, _)) if *editing == id => div()
-                    .w(px(220.))
-                    .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
-                        cx.stop_propagation();
-                        let name = this
-                            .row(id)
-                            .map(|row| row.block.filename.clone())
-                            .unwrap_or_default();
-                        this.finish_filename(id, name, window, cx);
-                    }))
-                    .child(
-                        Input::new(input)
-                            .id("code-filename-input")
-                            .xsmall()
-                            .font_family(MONO_FONT)
-                            .text_xs(),
-                    )
-                    .into_any_element(),
-                _ => button("code-filename")
-                    .font_family(MONO_FONT)
-                    .when(block.filename.is_empty(), |this| {
-                        this.text_color(color(TEXT_FAINT))
-                    })
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+            // Um nome de arquivo preenchido fica sempre à vista.
+            .child(
+                (if named { div() } else { quiet(div()) }).child(match &self.filename_edit {
+                    Some((editing, input, _)) if *editing == id => div()
+                        .w(px(220.))
+                        .capture_action(cx.listener(move |this, _: &Escape, window, cx| {
                             cx.stop_propagation();
-                            this.edit_filename(id, window, cx);
-                        }),
-                    )
-                    .child(if block.filename.is_empty() {
-                        "+ nome do arquivo".to_string()
-                    } else {
-                        block.filename.clone()
-                    })
-                    .into_any_element(),
-            })
+                            let name = this
+                                .row(id)
+                                .map(|row| row.block.filename.clone())
+                                .unwrap_or_default();
+                            this.finish_filename(id, name, window, cx);
+                        }))
+                        .child(
+                            Input::new(input)
+                                .id("code-filename-input")
+                                .xsmall()
+                                .font_family(MONO_FONT)
+                                .text_xs(),
+                        )
+                        .into_any_element(),
+                    _ => button("code-filename")
+                        .font_family(MONO_FONT)
+                        .when(block.filename.is_empty(), |this| {
+                            this.text_color(color(TEXT_FAINT))
+                        })
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.edit_filename(id, window, cx);
+                            }),
+                        )
+                        .child(if block.filename.is_empty() {
+                            if compact {
+                                "+ nome"
+                            } else {
+                                "+ nome do arquivo"
+                            }
+                            .to_string()
+                        } else {
+                            block.filename.clone()
+                        })
+                        .into_any_element(),
+                }),
+            )
             .child(div().flex_1())
             .child(
-                button("code-ai")
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.ask_ai_about_code(id, cx);
-                        }),
-                    )
-                    .child("✨ IA"),
-            )
-            .child(
-                button("code-wrap")
-                    .when(block.wrap, |this| this.text_color(color(TEXT_PRIMARY)))
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            this.toggle_code_wrap(id, window, cx);
-                        }),
-                    )
-                    .child(if block.wrap {
-                        "Sem quebra"
-                    } else {
-                        "Quebrar linhas"
-                    }),
-            )
-            .child(
-                button("code-copy")
-                    .when(copied, |this| this.text_color(color(SUCCESS)))
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            this.copy_code(id, cx);
-                        }),
+                quiet(h_flex().gap_1())
+                    .child(
+                        button("code-ai")
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.ask_ai_about_code(id, cx);
+                                }),
+                            )
+                            .child("✨ IA"),
                     )
                     .child(
-                        Icon::new(if copied {
-                            IconName::Check
-                        } else {
-                            IconName::Copy
-                        })
-                        .xsmall(),
+                        button("code-wrap")
+                            .when(block.wrap, |this| this.text_color(color(TEXT_PRIMARY)))
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(
+                                    move |this, _: &gpui_kit::MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.toggle_code_wrap(id, window, cx);
+                                    },
+                                ),
+                            )
+                            .child(if block.wrap {
+                                "Sem quebra"
+                            } else {
+                                if compact { "Quebrar" } else { "Quebrar linhas" }
+                            }),
                     )
-                    .child(if copied { "Copiado" } else { "Copiar" }),
+                    .child(
+                        button("code-copy")
+                            .when(copied, |this| this.text_color(color(SUCCESS)))
+                            .on_mouse_down(
+                                gpui_kit::MouseButton::Left,
+                                cx.listener(move |this, _: &gpui_kit::MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.copy_code(id, cx);
+                                }),
+                            )
+                            .child(
+                                Icon::new(if copied {
+                                    IconName::Check
+                                } else {
+                                    IconName::Copy
+                                })
+                                .xsmall(),
+                            )
+                            .when(!compact, |this| {
+                                this.child(if copied { "Copiado" } else { "Copiar" })
+                            }),
+                    ),
             )
     }
 

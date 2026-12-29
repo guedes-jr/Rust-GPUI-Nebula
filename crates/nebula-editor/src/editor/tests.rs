@@ -591,32 +591,121 @@ async fn dragging_to_the_side_makes_columns(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-async fn columns_use_the_room_beside_the_text(cx: &mut TestAppContext) {
-    let mut doc = PageDoc::with_blocks(&[
+async fn columns_widen_the_whole_page_in_one_line(cx: &mut TestAppContext) {
+    let doc = PageDoc::with_blocks(&[
         (BlockKind::Paragraph, 0, "A"),
         (BlockKind::Paragraph, 0, "B"),
-        (BlockKind::Paragraph, 0, "C"),
+        (BlockKind::Divider, 0, ""),
     ]);
     let ids: Vec<BlockId> = doc.blocks().iter().map(|block| block.id).collect();
-    doc.move_beside(ids[1], ids[0]).unwrap();
     let (window, editor) = open(cx, doc);
     // Num texto estreito, sobra espaço dos lados na janela de teste.
     editor.update(cx, |editor, cx| editor.set_column_width(400., cx));
+    let edges = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let page = window.find("page-editor").bounds();
+            let alone = window.find(("block", 2usize)).bounds();
+            let group = window
+                .try_find(("columns", 0usize))
+                .map(|group| group.bounds());
+            let last = window.find(("block", 1usize)).bounds();
+            (page, alone, group, last)
+        })
+        .unwrap()
+    };
+    let (page, alone, _, _) = edges(cx);
+    let margins = |page: gpui_kit::Bounds<gpui_kit::Pixels>,
+                   block: gpui_kit::Bounds<gpui_kit::Pixels>| {
+        (block.left() - page.left(), page.right() - block.right())
+    };
+    let (left, right) = margins(page, alone);
+    assert!(
+        (left - right).abs() < px(1.),
+        "centralizado: {left:?} {right:?}"
+    );
+    let narrow = alone.size.width;
+
+    editor.update(cx, |editor, cx| {
+        editor.doc_mut().move_beside(ids[1], ids[0]).unwrap();
+        cx.notify();
+    });
     cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.render_frame(cx);
-        let page = window.find("page-editor").bounds();
-        let group = window.find(("columns", 0usize)).bounds();
-        let alone = window.find(("frame", 2usize)).bounds();
-        assert!(group.size.width > alone.size.width * 1.5, "{group:?}");
-        assert!(
-            group.left() >= page.left() && group.right() <= page.right(),
-            "cabe na janela: {group:?} {page:?}"
-        );
-        let column = window.find(("column", 0usize)).bounds().size.width;
-        assert_eq!(column, window.find(("column", 1usize)).bounds().size.width);
+        editor.update(cx, |editor, cx| editor.sync(window, cx))
     })
     .unwrap();
+    let (page, alone, group, last) = edges(cx);
+    let group = group.expect("há um grupo de colunas");
+    assert!(alone.size.width > narrow * 1.5, "a página toda alargou");
+    assert!(
+        (alone.left() - group.left()).abs() < px(1.),
+        "{alone:?} {group:?}"
+    );
+    assert!((alone.right() - group.right()).abs() < px(1.));
+    assert!(
+        (last.right() - group.right()).abs() < px(1.),
+        "o bloco da direita vai até a margem: {last:?} {group:?}"
+    );
+    assert!(group.left() >= page.left() && group.right() <= page.right());
+}
+
+#[gpui_kit::test]
+async fn a_tiny_sideways_scroll_of_code_goes_back(cx: &mut TestAppContext) {
+    let long = "x".repeat(600);
+    let doc = PageDoc::with_blocks(&[(BlockKind::Code, 0, &long)]);
+    let (window, editor) = open(cx, doc);
+    let scroll = |cx: &mut TestAppContext, x: f32| {
+        let state = editor.read_with(cx, |editor, _| editor.rows[0].input.code().unwrap().clone());
+        state.update(cx, |state, cx| {
+            state.set_scroll_offset(gpui_kit::point(px(x), px(0.)), cx)
+        });
+        for _ in 0..3 {
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+            cx.run_until_parked();
+        }
+        state.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(400));
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+                .unwrap();
+        }
+        state.read_with(cx, |state, _| state.scroll_offset().x)
+    };
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+        .unwrap();
+    assert_eq!(
+        scroll(cx, -80.),
+        px(-80.),
+        "rolar de verdade continua valendo"
+    );
+    assert_eq!(scroll(cx, -3.), px(0.));
+}
+
+#[gpui_kit::test]
+async fn slash_makes_a_toggle_heading(cx: &mut TestAppContext) {
+    let doc = PageDoc::with_blocks(&[(BlockKind::Paragraph, 0, ""), (BlockKind::Toc, 0, "")]);
+    let id = doc.blocks()[0].id;
+    let (window, editor) = open(cx, doc);
+    cx.update_window(window.into(), |_, window, cx| {
+        editor.update(cx, |editor, cx| editor.focus_block(id, None, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    type_keys(cx, window, &["/", "recolhível 2", "[enter]", "Processos"]);
+    editor.read_with(cx, |editor, _| {
+        let block = &editor.rows[0].block;
+        assert_eq!((block.kind, block.level), (BlockKind::Toggle, 2));
+        assert_eq!(block.text, "Processos");
+        assert_eq!(editor.outline.len(), 1, "aparece no sumário");
+        let style = editor.text_style(block);
+        assert_eq!(style.size, TextStyle::of(block).size);
+        assert!(style.size > 20.);
+    });
 }
 
 #[gpui_kit::test]

@@ -752,6 +752,108 @@ async fn icon_and_cover(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+async fn icon_and_title_line_up_with_the_blocks(cx: &mut TestAppContext) {
+    let (window, workspace) = open(cx);
+    let id = update(cx, window, &workspace, |this, window, cx| {
+        this.new_page(None, window, cx);
+        let id = this.active_page().unwrap();
+        this.set_page_icon(id, Some("🚀".into()), cx);
+        this.set_page_cover(id, Some(crate::cover::Cover::Gradient(0)), cx);
+        id
+    });
+    let editor = workspace.read_with(cx, |this, _| this.editors[&id].editor.clone());
+    let check = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            let block = window.find(("block", 0usize)).bounds();
+            let icon = window.find("page-icon").bounds();
+            let title = window.find("page-title").bounds();
+            assert!(
+                (icon.left() - block.left()).abs() < px(1.),
+                "{icon:?} {block:?}"
+            );
+            assert!(
+                (title.left() - block.left()).abs() < px(1.),
+                "{title:?} {block:?}"
+            );
+            assert!((title.right() - block.right()).abs() < px(1.));
+            block.size.width
+        })
+        .unwrap()
+    };
+    check(cx);
+    // Com colunas a página alarga, e o título vai junto.
+    let mut doc = editor.read_with(cx, |editor, _| {
+        nebula_model::PageDoc::from_snapshot(&editor.snapshot()).unwrap()
+    });
+    let first = doc.blocks()[0].id;
+    let second = doc
+        .insert_after(first, nebula_model::BlockKind::Paragraph, "B")
+        .unwrap();
+    doc.move_beside(second, first).unwrap();
+    let narrow = editor.read_with(cx, |editor, _| editor.page_width());
+    update(cx, window, &workspace, |_, window, cx| {
+        editor.update(cx, |editor, cx| {
+            editor.set_column_width(500., cx);
+            editor.merge(&doc.snapshot(), window, cx).unwrap();
+        });
+    });
+    let title = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.find("page-title").bounds()
+        })
+        .unwrap()
+    };
+    let bounds = title(cx);
+    let width = editor.read_with(cx, |editor, _| editor.page_width());
+    assert!(width >= narrow, "alargou: {narrow:?} {width:?}");
+    assert!(
+        (bounds.size.width - (width - px(96.))).abs() < px(1.),
+        "{bounds:?} {width:?}"
+    );
+}
+
+#[gpui_kit::test]
+async fn cover_position_is_saved_with_the_cover(cx: &mut TestAppContext) {
+    use nebula_model::split_cover_position;
+
+    let (window, workspace) = open(cx);
+    let id = workspace.read_with(cx, |this, _| this.tree.roots().nth(3).unwrap().id);
+    update(cx, window, &workspace, |this, window, cx| {
+        this.open_page(id, window, cx);
+        this.set_page_cover(id, Some(crate::cover::Cover::Asset("ab.png".into())), cx);
+        this.tree
+            .set_cover(id, Some("asset:ab.png#y=20".into()))
+            .unwrap();
+        this.changed(cx);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("cover-reposition", cx);
+        window.render_frame(cx);
+        window.click("cover-position-save", cx);
+    })
+    .unwrap();
+    let page = workspace.read_with(cx, |this, _| this.tree.get(id).unwrap().clone());
+    assert_eq!(page.cover_asset(), Some("ab.png"));
+    assert_eq!(
+        split_cover_position(page.cover.as_deref().unwrap()),
+        ("asset:ab.png", 0.2)
+    );
+    // Trocar a capa volta ao centro.
+    update(cx, window, &workspace, |this, _, cx| {
+        this.set_page_cover(id, Some(crate::cover::Cover::Asset("cd.png".into())), cx)
+    });
+    let page = workspace.read_with(cx, |this, _| this.tree.get(id).unwrap().clone());
+    assert_eq!(page.cover.as_deref(), Some("asset:cd.png"));
+}
+
+#[gpui_kit::test]
 async fn picks_a_cover_from_the_gallery(cx: &mut TestAppContext) {
     use crate::cover_picker::{KeyState, PickerTab};
 

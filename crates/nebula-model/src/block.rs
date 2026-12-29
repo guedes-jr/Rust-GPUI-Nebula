@@ -210,6 +210,8 @@ pub struct Block {
     pub dimensions: Option<(u32, u32)>,
     /// Toggle: os filhos estão escondidos.
     pub collapsed: bool,
+    /// Toggle: tamanho de título (1 a 3); 0 é o texto comum.
+    pub level: u8,
     /// Código: nome do arquivo mostrado no cabeçalho (`src/main.rs`).
     pub filename: String,
     /// Imagem: alinhamento quando mais estreita que a coluna.
@@ -222,6 +224,19 @@ pub struct Block {
     pub table: TableSetup,
     /// A coluna onde o bloco está, se estiver num grupo de colunas.
     pub column: Option<ColumnSlot>,
+}
+
+impl Block {
+    /// Nível de título (1 a 3) de um título ou de um título recolhível.
+    pub fn heading_level(&self) -> Option<u8> {
+        match self.kind {
+            BlockKind::Heading1 => Some(1),
+            BlockKind::Heading2 => Some(2),
+            BlockKind::Heading3 => Some(3),
+            BlockKind::Toggle if self.level > 0 => Some(self.level),
+            _ => None,
+        }
+    }
 }
 
 /// Lugar de um bloco num grupo de colunas.
@@ -590,6 +605,9 @@ impl PageDoc {
                 };
                 map.insert(key, true)?;
             }
+            if parsed.level > 0 {
+                map.insert("level", parsed.level as i64)?;
+            }
             if !parsed.lang.is_empty() {
                 map.insert("lang", parsed.lang.as_str())?;
             }
@@ -793,6 +811,7 @@ impl PageDoc {
                 map.get("collapsed"),
                 Some(ValueOrContainer::Value(LoroValue::Bool(true)))
             ),
+            level: int("level").unwrap_or(0).clamp(0, 3) as u8,
             filename: string("filename").unwrap_or_default(),
             align: Align::parse(&string("align").unwrap_or_default()),
             tone: Tone::parse(&string("tone").unwrap_or_default()),

@@ -198,8 +198,12 @@ pub fn blocks_to_html(blocks: &[Block], links: &dyn Links) -> String {
             BlockKind::Toggle => {
                 toggles.push(block.indent);
                 format!(
-                    "<details class=\"toggle\"{}><summary>{text}</summary><div class=\"toggle-body\">",
-                    if block.collapsed { "" } else { " open" }
+                    "<details class=\"toggle\"{}><summary{}>{text}</summary><div class=\"toggle-body\">",
+                    if block.collapsed { "" } else { " open" },
+                    match block.level {
+                        0 => String::new(),
+                        level => format!(" class=\"h{level}\"{}", anchor(index)),
+                    }
                 )
             }
             BlockKind::Bullet | BlockKind::Numbered | BlockKind::Todo => {
@@ -258,11 +262,11 @@ fn toc(blocks: &[Block]) -> String {
     let items: String = blocks
         .iter()
         .enumerate()
-        .filter(|(_, block)| block.kind.is_heading() && !block.text.trim().is_empty())
+        .filter(|(_, block)| block.heading_level().is_some() && !block.text.trim().is_empty())
         .map(|(index, block)| {
             format!(
-                "<li class=\"{}\"><a href=\"#secao-{index}\">{}</a></li>",
-                block.kind.as_str(),
+                "<li class=\"h{}\"><a href=\"#secao-{index}\">{}</a></li>",
+                block.heading_level().unwrap_or(1),
                 escape(&block.text)
             )
         })
@@ -285,7 +289,7 @@ const STYLE: &str = r#"
 body { margin: 0; background: #fff; color: #1f2230;
   font: 16px/1.65 Inter, -apple-system, "Segoe UI", system-ui, sans-serif; }
 main { max-width: 760px; margin: 0 auto; padding: 56px 32px 96px; }
-.cover { height: 190px; background: linear-gradient(135deg, #8B5CF6, #3B82F6); }
+.cover { height: 280px; background: linear-gradient(135deg, #8B5CF6, #3B82F6); }
 .icon { font-size: 48px; line-height: 1; margin-bottom: 8px; }
 h1.title { font-size: 36px; line-height: 1.2; margin: 0 0 4px; }
 .bar { width: 56px; height: 3px; border-radius: 3px; margin: 12px 0 28px;
@@ -322,6 +326,10 @@ th, td { border: 1px solid #e4e4ea; padding: 6px 10px; text-align: left; vertica
 th { background: #fafafc; font-weight: 600; }
 details.toggle { margin: .4em 0; }
 details.toggle summary { cursor: pointer; }
+summary.h1, summary.h2, summary.h3 { font-weight: 650; }
+summary.h1 { font-size: 1.9em; }
+summary.h2 { font-size: 1.5em; }
+summary.h3 { font-size: 1.2em; }
 .toggle-body { padding-left: 1.4em; }
 nav.children { margin-top: 40px; font-size: 14px; }
 nav.children h4 { color: #8e8e9a; font-weight: 500; margin: 0 0 6px; }

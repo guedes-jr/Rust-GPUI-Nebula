@@ -24,6 +24,10 @@ Selecione um trecho para abrir a barra de negrito, itálico, código, tachado, l
 
 Cole um print, ou arraste o arquivo para a página. Arraste a borda da imagem para mudar o tamanho.
 
+## Esconder uma seção
+
+Digite `/recolhível` e escolha a lista ou um título em três tamanhos. O que ficar indentado abaixo dele some ao clicar no triângulo.
+
 ## Sumário
 
 Digite `/sumário` para listar os títulos da página. Ele se atualiza sozinho, e clicar num título leva até ele.

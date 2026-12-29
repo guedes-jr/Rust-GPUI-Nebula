@@ -30,6 +30,29 @@ impl PageEditor {
         row.input.focus(window, cx);
         row.input.select(offset..offset, cx);
         self.focused = Some(id);
+        self.reveal = Some(id);
+    }
+
+    /// Um bloco novo (uma imagem colada logo acima) só tem altura depois de
+    /// desenhado: confere de novo, para o cursor não ficar fora da tela, onde o
+    /// que se digita não chega.
+    pub(super) fn reveal_focused(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.reveal.take() else {
+            return;
+        };
+        let Some(index) = self.row_index(id).filter(|_| self.focused == Some(id)) else {
+            return;
+        };
+        let item = self.item_of(index) + 1;
+        let view = self.list_state.viewport_bounds();
+        let below = self
+            .list_state
+            .bounds_for_item(item)
+            .is_none_or(|bounds| bounds.top() >= view.bottom());
+        if below {
+            self.list_state.scroll_to_reveal_item(item);
+            cx.notify();
+        }
     }
 
     /// Bloco de texto vizinho (`-1` acima, `1` abaixo), pulando divisórias.

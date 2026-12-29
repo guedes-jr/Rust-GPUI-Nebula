@@ -1,12 +1,15 @@
 //! Ícone e capa da página: a grade de emojis, os gradientes de capa e as ações.
 
+use std::{cell::Cell, rc::Rc, sync::Arc};
+
 use gpui_kit::{
-    AnyElement, Background, Context, Hsla, IntoElement, ObjectFit, ParentElement,
-    PathPromptOptions, SharedString, Styled, StyledImage as _, TestSupportExt as _, Window,
-    deferred, div, img, linear_color_stop, linear_gradient, prelude::*, px,
+    AnyElement, App, Background, Bounds, Context, Hsla, ImgResourceLoader, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
+    Pixels, RenderImage, Resource, SharedString, Styled, TestSupportExt as _, Window, canvas,
+    deferred, div, fill, linear_color_stop, linear_gradient, point, prelude::*, px,
 };
 use nebula_covers::unsplash::{self, CoverPhoto};
-use nebula_model::{PageId, PageMeta};
+use nebula_model::{PageId, PageMeta, split_cover_position};
 use nebula_theme::{color, palette::*};
 
 use crate::{
@@ -14,8 +17,67 @@ use crate::{
     workspace::Workspace,
 };
 
-/// Altura da faixa de capa.
-pub(crate) const COVER_HEIGHT: f32 = 190.;
+/// Altura máxima da faixa de capa.
+const COVER_MAX_HEIGHT: f32 = 280.;
+
+/// Altura da capa: 30% da janela, até `COVER_MAX_HEIGHT`.
+pub(crate) fn cover_height(window: &Window) -> Pixels {
+    (window.viewport_size().height * 0.3).min(px(COVER_MAX_HEIGHT))
+}
+
+/// Uma capa sendo reposicionada: arrastar a imagem muda a parte que aparece.
+pub(crate) struct Reposition {
+    page: PageId,
+    /// Posição vertical ainda não salva, de 0 (topo) a 1 (base).
+    position: f32,
+    /// Onde o arrasto começou: a altura do mouse e a posição naquela hora.
+    drag: Option<(Pixels, f32)>,
+    /// Quanto da imagem sobra para fora da capa, medido ao desenhar.
+    travel: Rc<Cell<Pixels>>,
+}
+
+/// A imagem da capa, na largura toda, mostrando a parte em `position`.
+fn cover_image(
+    load: impl Fn(&mut Window, &mut App) -> Option<Result<Arc<RenderImage>, ()>> + 'static,
+    position: f32,
+    travel: Option<Rc<Cell<Pixels>>>,
+) -> AnyElement {
+    canvas(
+        move |_, window, cx| load(window, cx),
+        move |bounds, image, window, _| {
+            let image = match image {
+                Some(Ok(image)) => image,
+                // Não deu para ler: um gradiente no lugar.
+                Some(Err(())) => return window.paint_quad(fill(bounds, gradient(0))),
+                None => return window.paint_quad(fill(bounds, color(BG_ELEVATED))),
+            };
+            let size = image.size(0);
+            let (width, height) = (size.width.0 as f32, size.height.0 as f32);
+            if width <= 0. || height <= 0. {
+                return;
+            }
+            let scale = (bounds.size.width / width).max(bounds.size.height / height);
+            let drawn = gpui_kit::size(scale * width, scale * height);
+            let over = drawn - bounds.size;
+            if let Some(travel) = travel {
+                travel.set(over.height);
+            }
+            let origin = bounds.origin - point(over.width * 0.5, over.height * position);
+            window
+                .paint_image(
+                    bounds,
+                    Bounds::new(origin, drawn),
+                    Default::default(),
+                    image,
+                    0,
+                    false,
+                )
+                .ok();
+        },
+    )
+    .size_full()
+    .into_any_element()
+}
 
 /// Emojis do seletor de ícone, pensados para documentação técnica.
 pub(crate) const EMOJIS: &[&str] = &[
@@ -44,6 +106,7 @@ pub(crate) enum Cover {
 
 impl Cover {
     pub(crate) fn parse(text: &str) -> Option<Self> {
+        let (text, _) = split_cover_position(text);
         if let Some(index) = text.strip_prefix("gradient:") {
             return index
                 .parse()
@@ -152,6 +215,7 @@ impl Workspace {
         cover: Option<Cover>,
         cx: &mut Context<Self>,
     ) {
+        self.covers.reposition = None;
         if self
             .tree
             .set_cover(id, cover.map(|cover| cover.encode()))
@@ -205,27 +269,98 @@ impl Workspace {
         .detach();
     }
 
+    fn start_reposition(&mut self, page: PageId, position: f32, cx: &mut Context<Self>) {
+        self.covers.open = None;
+        self.covers.reposition = Some(Reposition {
+            page,
+            position,
+            drag: None,
+            travel: Rc::default(),
+        });
+        cx.notify();
+    }
+
+    fn drag_cover(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(moving) = &mut self.covers.reposition else {
+            return;
+        };
+        if event.pressed_button != Some(MouseButton::Left) {
+            moving.drag = None;
+            return;
+        }
+        let travel = moving.travel.get();
+        if let Some((from, position)) = moving.drag
+            && travel > px(0.)
+        {
+            moving.position = (position - (event.position.y - from) / travel).clamp(0., 1.);
+            cx.notify();
+        }
+    }
+
+    /// Guarda a posição escolhida no fim do texto da capa.
+    fn save_cover_position(&mut self, cx: &mut Context<Self>) {
+        let Some(moving) = self.covers.reposition.take() else {
+            return;
+        };
+        let Some(cover) = self
+            .tree
+            .get(moving.page)
+            .and_then(|page| page.cover.as_deref())
+        else {
+            return;
+        };
+        let (base, _) = split_cover_position(cover);
+        let cover = match (moving.position * 100.).round() as u8 {
+            50 => base.to_string(),
+            y => format!("{base}#y={y}"),
+        };
+        if self.tree.set_cover(moving.page, Some(cover)).is_ok() {
+            self.changed(cx);
+        }
+    }
+
     /// A faixa de capa, com as ações ao passar o mouse.
     pub(crate) fn render_cover(
         &self,
         page: &PageMeta,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
-        let cover = page.cover.as_deref().and_then(Cover::parse)?;
+        let stored = page.cover.as_deref()?;
+        let cover = Cover::parse(stored)?;
         let id = page.id;
+        let moving = self
+            .covers
+            .reposition
+            .as_ref()
+            .filter(|moving| moving.page == id);
+        let repositioning = moving.is_some();
+        let saved_position = split_cover_position(stored).1;
+        let position = moving.map_or(saved_position, |moving| moving.position);
+        let travel = moving.map(|moving| moving.travel.clone());
+        let movable = !matches!(cover, Cover::Gradient(_));
         let background: AnyElement = match &cover {
             Cover::Gradient(index) => div().size_full().bg(gradient(*index)).into_any_element(),
-            Cover::Asset(asset) => img(self.assets.path(asset))
-                .size_full()
-                .object_fit(ObjectFit::Cover)
-                .with_fallback(|| div().size_full().bg(gradient(0)).into_any_element())
-                .into_any_element(),
+            Cover::Asset(asset) => {
+                let file = Resource::Path(self.assets.path(asset).into());
+                cover_image(
+                    move |window, cx| {
+                        let loaded = window.use_asset::<ImgResourceLoader>(&file, cx)?;
+                        Some(loaded.map_err(|_| ()))
+                    },
+                    position,
+                    travel,
+                )
+            }
             Cover::Unsplash(photo) => match self.covers.images.get(&photo.image_url) {
-                Some(CoverImage::Ready(image)) => img(image.clone())
-                    .size_full()
-                    .object_fit(ObjectFit::Cover)
-                    .with_fallback(|| div().size_full().bg(gradient(0)).into_any_element())
-                    .into_any_element(),
+                Some(CoverImage::Ready(image)) => {
+                    let image = image.clone();
+                    cover_image(
+                        move |window, cx| image.clone().use_render_image(window, cx).map(Ok),
+                        position,
+                        travel,
+                    )
+                }
                 Some(CoverImage::Failed) => div().size_full().bg(gradient(0)).into_any_element(),
                 _ => div().size_full().bg(color(BG_ELEVATED)).into_any_element(),
             },
@@ -241,38 +376,115 @@ impl Workspace {
                 .group("cover")
                 .relative()
                 .w_full()
-                .h(px(COVER_HEIGHT))
+                .h(cover_height(window))
                 .flex_none()
                 .overflow_hidden()
                 .child(background)
                 .children(credit)
-                .child(
-                    gpui_kit::component::h_flex()
-                        .absolute()
-                        .right(px(16.))
-                        .bottom(px(12.))
-                        .gap_1()
-                        .p_0p5()
-                        .rounded_lg()
-                        .bg(color(BG_ELEVATED).opacity(0.9))
-                        .opacity(0.)
-                        .group_hover("cover", |style| style.opacity(1.))
-                        .child(
-                            chip("cover-change")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.open_cover_picker(PickerTab::Gallery, cx)
-                                }))
-                                .child("Trocar capa"),
+                .when(repositioning, |this| {
+                    this.cursor_grab()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if let Some(moving) = &mut this.covers.reposition {
+                                    moving.drag = Some((event.position.y, moving.position));
+                                }
+                            }),
+                        )
+                        .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                            this.drag_cover(event, cx)
+                        }))
+                        .on_mouse_up(
+                            MouseButton::Left,
+                            cx.listener(|this, _: &MouseUpEvent, _, _| {
+                                if let Some(moving) = &mut this.covers.reposition {
+                                    moving.drag = None;
+                                }
+                            }),
                         )
                         .child(
-                            chip("cover-remove")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.covers.open = None;
-                                    this.set_page_cover(id, None, cx)
-                                }))
-                                .child("Remover"),
-                        ),
-                )
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    div()
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_md()
+                                        .bg(color(BG_ELEVATED).opacity(0.8))
+                                        .text_xs()
+                                        .text_color(color(TEXT_PRIMARY))
+                                        .child("Arraste a imagem para reposicionar"),
+                                ),
+                        )
+                        .child(
+                            gpui_kit::component::h_flex()
+                                .absolute()
+                                .right(px(16.))
+                                .bottom(px(12.))
+                                .gap_1()
+                                .p_0p5()
+                                .rounded_lg()
+                                .bg(color(BG_ELEVATED).opacity(0.9))
+                                .child(
+                                    chip("cover-position-save")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_cover_position(cx)
+                                        }))
+                                        .child("Salvar posição"),
+                                )
+                                .child(
+                                    chip("cover-position-cancel")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.covers.reposition = None;
+                                            cx.notify();
+                                        }))
+                                        .child("Cancelar"),
+                                ),
+                        )
+                })
+                .when(!repositioning, |this| {
+                    this.child(
+                        gpui_kit::component::h_flex()
+                            .absolute()
+                            .right(px(16.))
+                            .bottom(px(12.))
+                            .gap_1()
+                            .p_0p5()
+                            .rounded_lg()
+                            .bg(color(BG_ELEVATED).opacity(0.9))
+                            .opacity(0.)
+                            .group_hover("cover", |style| style.opacity(1.))
+                            .child(
+                                chip("cover-change")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.open_cover_picker(PickerTab::Gallery, cx)
+                                    }))
+                                    .child("Trocar capa"),
+                            )
+                            .when(movable, |this| {
+                                this.child(
+                                    chip("cover-reposition")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.start_reposition(id, saved_position, cx)
+                                        }))
+                                        .child("Reposicionar"),
+                                )
+                            })
+                            .child(
+                                chip("cover-remove")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.covers.open = None;
+                                        this.set_page_cover(id, None, cx)
+                                    }))
+                                    .child("Remover"),
+                            ),
+                    )
+                })
                 .into_any_element(),
         )
     }
@@ -393,6 +605,11 @@ mod tests {
         assert_eq!(
             Cover::parse("asset:ab.png"),
             Some(Cover::Asset("ab.png".into()))
+        );
+        assert_eq!(
+            Cover::parse("asset:ab.png#y=30"),
+            Some(Cover::Asset("ab.png".into())),
+            "a posição não faz parte do arquivo"
         );
         assert_eq!(Cover::parse("asset:"), None);
         assert_eq!(Cover::parse("lixo"), None);

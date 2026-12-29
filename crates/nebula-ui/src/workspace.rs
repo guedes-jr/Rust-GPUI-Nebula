@@ -304,6 +304,7 @@ impl Workspace {
     pub(crate) fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.icon_picker = false;
         self.covers.open = None;
+        self.covers.reposition = None;
         if let Some(Route::Page(id)) = self.route() {
             self.load_cover_image(id, cx);
             self.ensure_editor(id, window, cx);

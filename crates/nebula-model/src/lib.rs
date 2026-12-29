@@ -27,5 +27,5 @@ pub use table::{ChartKind, Column, ColumnKind, TableSetup, TableView};
 
 pub use page::{
     PAGE_LINK_PREFIX, PageId, PageMeta, PageTree, Placement, TreeError, Uuid, now_millis,
-    page_link, parse_page_link,
+    page_link, parse_page_link, split_cover_position,
 };

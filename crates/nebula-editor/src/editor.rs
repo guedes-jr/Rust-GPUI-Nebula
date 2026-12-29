@@ -72,7 +72,7 @@ use crate::{
 };
 
 /// Largura padrão da coluna de texto.
-pub const DEFAULT_COLUMN_WIDTH: f32 = 760.;
+pub const DEFAULT_COLUMN_WIDTH: f32 = 900.;
 
 /// Linhas que um bloco de código mostra inteiro; acima disso começa recolhido
 /// nessa altura, com a opção de expandir.
@@ -82,14 +82,19 @@ const CODE_LINE_HEIGHT: f32 = 21.;
 
 /// Faixa à esquerda dos blocos onde fica a alça de arrastar.
 const HANDLE_GUTTER: f32 = 28.;
-/// Espaço entre colunas. Cada bloco já termina `HANDLE_GUTTER` antes da
-/// borda da coluna (é onde a alça do bloco ao lado fica), então o vão visível
-/// é `COLUMN_GAP + HANDLE_GUTTER`.
-const COLUMN_GAP: f32 = 16.;
-/// Quanto um grupo pode passar da largura do texto, por coluna além da
-/// primeira (até onde a janela deixar): cada coluna fica quase tão larga
-/// quanto um bloco sozinho.
-const COLUMN_GROWTH: f32 = 560.;
+/// Espaço entre colunas; a alça dos blocos da direita fica dentro dele.
+const COLUMN_GAP: f32 = 44.;
+/// Quanto a página toda alarga, por coluna além da primeira (até onde a janela
+/// deixar): cada coluna fica tão larga quanto um bloco sozinho.
+const COLUMN_GROWTH: f32 = 900.;
+/// A partir desta largura de janela sobra uma margem extra dos dois lados.
+const ROOMY_VIEWPORT: f32 = 1000.;
+/// A margem extra (soma dos dois lados), além de `PAGE_MARGINS`.
+const ROOMY_MARGINS: f32 = 96.;
+/// Rolagem lateral de código menor que isto é um esbarrão no trackpad: volta
+/// ao começo, para não cortar a primeira letra das linhas.
+const CODE_SCROLL_SLACK: f32 = 12.;
+const CODE_SETTLE_DELAY: std::time::Duration = std::time::Duration::from_millis(150);
 /// Margens laterais da coluna de texto (`px_12` dos dois lados).
 const PAGE_MARGINS: f32 = 96.;
 /// Fração do bloco, à direita, que recebe um bloco arrastado para o lado.
@@ -123,7 +128,9 @@ impl Render for DraggedBlock {
 }
 
 /// Recuo por nível de indentação.
-const INDENT_WIDTH: f32 = 24.;
+/// Igual à largura do marcador com o espaço dele, para o que está dentro de um
+/// item alinhar com o texto do item.
+const INDENT_WIDTH: f32 = 26.;
 /// Padding horizontal que o campo de texto mantém no tamanho XSmall.
 const TEXTAREA_INSET: f32 = 4.;
 
@@ -240,6 +247,14 @@ pub struct PageEditor {
     column_width: Pixels,
     /// Largura da área da página no último desenho; zero antes do primeiro.
     viewport_width: Pixels,
+    /// Altura da janela no último desenho (a capa depende dela).
+    window_height: Pixels,
+    /// Largura da página com que os itens da lista foram medidos.
+    laid_width: Pixels,
+    /// Bloco que acabou de receber o foco, a conferir depois do desenho.
+    reveal: Option<BlockId>,
+    /// Espera a rolagem lateral de um código parar.
+    code_settle: Option<gpui_kit::Task<()>>,
     /// Numeração das listas, calculada uma vez por frame.
     numbers: Vec<Option<u32>>,
     /// Blocos dentro de toggles recolhidos, calculado uma vez por frame.
@@ -292,6 +307,10 @@ impl PageEditor {
             footer: None,
             column_width: px(DEFAULT_COLUMN_WIDTH),
             viewport_width: px(0.),
+            window_height: px(0.),
+            laid_width: px(0.),
+            reveal: None,
+            code_settle: None,
             numbers: Vec::new(),
             hidden: Vec::new(),
             groups: Vec::new(),
@@ -580,8 +599,8 @@ impl PageEditor {
         }
     }
 
-    fn text_style(&self, kind: BlockKind) -> TextStyle {
-        TextStyle::of(kind).scaled(self.text_scale)
+    fn text_style(&self, block: &Block) -> TextStyle {
+        TextStyle::of(block).scaled(self.text_scale)
     }
 
     /// Largura máxima da coluna de texto.
@@ -591,13 +610,26 @@ impl PageEditor {
         cx.notify();
     }
 
-    /// Largura máxima do bloco `index` com as margens. Os grupos de colunas
-    /// passam da largura do texto.
-    fn item_width(&self, index: usize) -> Pixels {
+    /// Largura da página com as margens, igual para o título e todos os blocos:
+    /// é o que mantém tudo na mesma linha. Uma página com colunas alarga até
+    /// onde a janela deixar.
+    pub fn page_width(&self) -> Pixels {
         let extra = self
-            .group_at(index)
-            .map_or(0, |group| group.columns.len().saturating_sub(1));
-        self.column_width + px(COLUMN_GROWTH) * extra as f32
+            .groups
+            .iter()
+            .map(|group| group.columns.len().saturating_sub(1))
+            .max()
+            .unwrap_or(0);
+        let width = self.column_width + px(COLUMN_GROWTH) * extra as f32;
+        if self.viewport_width <= px(0.) {
+            return width;
+        }
+        let room = if self.viewport_width >= px(ROOMY_VIEWPORT) {
+            self.viewport_width - px(ROOMY_MARGINS)
+        } else {
+            self.viewport_width
+        };
+        width.min(room)
     }
 
     fn group_at(&self, index: usize) -> Option<&nebula_model::ColumnGroup> {
@@ -608,32 +640,56 @@ impl PageEditor {
     /// Espaço que o conteúdo do bloco `index` tem de verdade, para desenhos
     /// que são escalados antes do layout.
     fn content_width(&self, index: usize) -> f32 {
-        let mut width = self.item_width(index);
-        if self.viewport_width > px(0.) {
-            width = width.min(self.viewport_width);
-        }
-        let width = f32::from(width) - PAGE_MARGINS;
+        let width = f32::from(self.page_width()) - PAGE_MARGINS;
         match self.group_at(index) {
             Some(group) => {
                 let count = group.columns.len() as f32;
-                (width - COLUMN_GAP * (count - 1.)) / count - HANDLE_GUTTER
+                (width - COLUMN_GAP * (count - 1.)) / count
             }
             None => width,
         }
     }
 
-    /// A janela mudou de largura: refaz os desenhos escalados.
+    /// A janela mudou de tamanho: mede de novo a página e os desenhos escalados.
     fn track_viewport(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.on_next_frame(window, |this, _, cx| {
+        // Depois deste desenho, quando a lista já sabe o tamanho dela.
+        cx.defer_in(window, |this, _, cx| {
             let width = this.list_state.viewport_bounds().size.width;
             if width != this.viewport_width {
                 this.viewport_width = width;
-                if !this.diagrams.is_empty() || !this.charts.is_empty() {
-                    this.list_state.remeasure();
-                    cx.notify();
-                }
+                this.list_state.remeasure();
+                cx.notify();
             }
+            this.reveal_focused(cx);
         });
+        let height = window.viewport_size().height;
+        if height != self.window_height {
+            self.window_height = height;
+            self.list_state.remeasure_items(0..1);
+        }
+    }
+
+    /// Desfaz uma rolagem lateral mínima do código quando ela para.
+    fn settle_code_scroll(&mut self, id: BlockId, cx: &mut Context<Self>) {
+        let slipped = move |this: &Self, cx: &App| {
+            let state = this.row(id)?.input.code()?.clone();
+            let offset = state.read(cx).scroll_offset();
+            (offset.x < px(0.) && offset.x > px(-CODE_SCROLL_SLACK)).then_some((state, offset))
+        };
+        if slipped(self, cx).is_none() {
+            return;
+        }
+        self.code_settle = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(CODE_SETTLE_DELAY).await;
+            this.update(cx, |this, cx| {
+                if let Some((state, offset)) = slipped(this, cx) {
+                    state.update(cx, |state, cx| {
+                        state.set_scroll_offset(gpui_kit::point(px(0.), offset.y), cx)
+                    });
+                }
+            })
+            .ok();
+        }));
     }
 
     /// Um item da lista: cabeçalho, bloco ou rodapé.
@@ -695,7 +751,7 @@ impl PageEditor {
                 }),
             )
             .child(
-                div().w_full().max_w(self.item_width(index)).px_12().child(
+                div().w_full().max_w(self.page_width()).px_12().child(
                     div()
                         .on_mouse_down(
                             MouseButton::Left,
@@ -917,7 +973,7 @@ impl PageEditor {
             self.rows[index].block.text = value;
             self.refresh_spans(id, cx);
             self.remeasure_row(index);
-            if self.rows[index].block.kind.is_heading() {
+            if self.rows[index].block.heading_level().is_some() {
                 self.refresh_derived();
             }
             self.changed(cx);
@@ -945,6 +1001,7 @@ impl PageEditor {
         if let Some(index) = self.row_index(id)
             && self.rows[index].input.is_code()
         {
+            self.settle_code_scroll(id, cx);
             let rows = self.rows[index].input.display_rows(cx);
             if rows != self.rows[index].drawn_rows {
                 self.rows[index].drawn_rows = rows;

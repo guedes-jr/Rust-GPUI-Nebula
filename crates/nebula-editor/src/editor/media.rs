@@ -762,7 +762,12 @@ mod tests {
                 png(8, 8),
             )))
         });
-        type_keys(cx, window, &["[secondary-v]", "[backspace]"]);
+        type_keys(cx, window, &["[secondary-v]"]);
+        // A imagem é mais alta que a janela: a página rola até o cursor.
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx))
+            .unwrap();
+        cx.run_until_parked();
+        type_keys(cx, window, &["[backspace]"]);
         assert_eq!(
             kinds(cx, &editor).len(),
             2,

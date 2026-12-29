@@ -21,6 +21,8 @@ pub struct ParsedBlock {
     pub text: String,
     pub spans: Vec<Span>,
     pub checked: bool,
+    /// Toggle: tamanho de título (1 a 3); 0 é o texto comum.
+    pub level: u8,
     pub lang: String,
     /// Destaque: dica, aviso…
     pub tone: Tone,
@@ -51,6 +53,7 @@ impl ParsedBlock {
             text,
             spans,
             checked: false,
+            level: 0,
             lang: String::new(),
             tone: Tone::Note,
             asset: String::new(),
@@ -124,6 +127,10 @@ pub fn to_markdown(blocks: &[Block]) -> String {
             }
             BlockKind::Toggle => {
                 toggles.push(block.indent);
+                let text = match block.level {
+                    0 => text,
+                    level => format!("<h{level}>{text}</h{level}>"),
+                };
                 format!(
                     "<details{}><summary>{text}</summary>\n",
                     if block.collapsed { "" } else { " open" }
@@ -145,6 +152,18 @@ pub fn to_markdown(blocks: &[Block]) -> String {
         out.push("</details>".into());
     }
     out.join("\n")
+}
+
+/// `<h2>Título</h2>` num resumo: o nível e o texto. Sem a tag, nível 0.
+fn heading_tag(summary: &str) -> (u8, &str) {
+    (1..=3)
+        .find_map(|level| {
+            let text = summary
+                .strip_prefix(&format!("<h{level}>"))?
+                .strip_suffix(&format!("</h{level}>"))?;
+            Some((level, text.trim()))
+        })
+        .unwrap_or((0, summary))
 }
 
 /// Antes de uma tabela com tipos de coluna ou outra visão: um comentário, que
@@ -323,7 +342,9 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 .map(|(_, rest)| rest.split("</summary>").next().unwrap_or(rest))
                 .unwrap_or("")
                 .trim();
+            let (level, summary) = heading_tag(summary);
             let mut block = ParsedBlock::new(BlockKind::Toggle, 0, summary);
+            block.level = level;
             block.checked = !open;
             blocks.push(block);
             for block in &mut blocks[start..] {
@@ -372,6 +393,7 @@ pub fn parse_markdown(text: &str) -> Vec<ParsedBlock> {
                 spans: Vec::new(),
                 checked: false,
                 lang: crate::code::normalize_language(lang).to_string(),
+                level: 0,
                 tone: Tone::Note,
                 asset: String::new(),
                 file_name: String::new(),
@@ -532,6 +554,7 @@ pub fn parse_pasted(text: &str) -> Vec<ParsedBlock> {
             text: code.to_string(),
             spans: Vec::new(),
             checked: false,
+            level: 0,
             tone: Tone::Note,
             lang: lang.to_string(),
             asset: String::new(),
@@ -888,6 +911,17 @@ mod tests {
             "<details><summary>X</summary>\n\ny\n\n</details>",
         ));
         assert!(closed.blocks()[0].collapsed);
+    }
+
+    #[test]
+    fn toggle_headings_round_trip() {
+        let source = "<details open><summary><h2>Processos</h2></summary>\n\ndentro\n\n</details>";
+        let doc = PageDoc::from_parsed(&parse_markdown(source));
+        let blocks = doc.blocks();
+        assert_eq!(blocks[0].text, "Processos");
+        assert_eq!(blocks[0].kind, BlockKind::Toggle);
+        assert_eq!(blocks[0].heading_level(), Some(2));
+        assert_eq!(to_markdown(&blocks), source);
     }
 
     #[test]

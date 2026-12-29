@@ -14,7 +14,7 @@ impl PageEditor {
     ) -> AnyElement {
         let block = &self.rows[index].block;
         let id = block.id;
-        let style = self.text_style(block.kind);
+        let style = self.text_style(block);
         let top = if block.kind == BlockKind::Divider {
             px(12. - 10.)
         } else {
@@ -103,7 +103,8 @@ impl PageEditor {
             .test_support()
             .group(group)
             .relative()
-            .w_full()
+            // Sem largura fixa: a margem negativa estica o bloco para a esquerda
+            // e a borda direita continua na margem da página.
             .ml(px(-HANDLE_GUTTER))
             .pl(px(HANDLE_GUTTER))
             // ⇧+clique noutro bloco seleciona do bloco atual até ele.
@@ -231,7 +232,7 @@ impl PageEditor {
                 .into_any_element();
         }
 
-        let style = self.text_style(block.kind);
+        let style = self.text_style(block);
         // Menus abrem logo abaixo da primeira linha do bloco.
         let row_height = style.line_height + style.space_above;
         // XSmall é o menor padding interno do campo (4px dos lados, 0 em cima e
@@ -318,14 +319,7 @@ impl PageEditor {
                                     },
                                 ),
                             )
-                            .child(
-                                Icon::new(if block.collapsed {
-                                    IconName::ChevronRight
-                                } else {
-                                    IconName::ChevronDown
-                                })
-                                .small(),
-                            ),
+                            .child(toggle_triangle(block.collapsed)),
                     )
                     .into_any_element(),
             ),
@@ -384,14 +378,19 @@ impl PageEditor {
                 .flex_1()
                 .min_w_0()
                 .relative()
+                .group(format!("code-{index}"))
                 .rounded_lg()
-                .border_1()
-                .border_color(color(BORDER))
                 .bg(color(BG_SURFACE))
                 .child(self.render_code_header(index, block, cx))
                 .child(
                     // O editor de código pinta um pouco além da altura pedida.
-                    div().pl_1().pr_2().py_2().overflow_hidden().child(content),
+                    div()
+                        .pl_2()
+                        .pr(px(22.))
+                        .pt_1()
+                        .pb(px(22.))
+                        .overflow_hidden()
+                        .child(content),
                 )
                 .children(self.render_diagram(index, block, cx))
                 .when(collapsible, |this| {
@@ -581,6 +580,12 @@ impl Render for PageEditor {
         if self.group_of.len() != self.rows.len() {
             self.refresh_layout();
         }
+        // Criar ou desfazer colunas muda a largura (e a altura) de tudo.
+        let width = self.page_width();
+        if width != self.laid_width {
+            self.laid_width = width;
+            self.list_state.remeasure();
+        }
         let render_item =
             cx.processor(|this, ix: usize, window, cx| this.render_item(ix, window, cx));
 
@@ -660,6 +665,32 @@ pub(super) fn row_kind_is_paragraph(doc: &PageDoc, id: BlockId) -> bool {
         .is_some_and(|block| block.kind == BlockKind::Paragraph)
 }
 
+/// O triângulo de um toggle: para baixo aberto, para a direita recolhido.
+fn toggle_triangle(collapsed: bool) -> impl IntoElement {
+    gpui_kit::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            let at = |x: f32, y: f32| {
+                bounds.origin + gpui_kit::point(bounds.size.width * x, bounds.size.height * y)
+            };
+            let corners = if collapsed {
+                [at(0.15, 0.), at(0.95, 0.5), at(0.15, 1.)]
+            } else {
+                [at(0., 0.15), at(1., 0.15), at(0.5, 0.95)]
+            };
+            let mut path = gpui_kit::PathBuilder::fill();
+            path.move_to(corners[0]);
+            path.line_to(corners[1]);
+            path.line_to(corners[2]);
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, color(TEXT_SECONDARY));
+            }
+        },
+    )
+    .size(px(10.))
+}
+
 pub(super) fn marker_box(line_height: f32) -> gpui_kit::Div {
     div()
         .w(px(22.))
@@ -689,13 +720,20 @@ impl TextStyle {
         }
     }
 
-    pub(super) fn of(kind: BlockKind) -> Self {
+    pub(super) fn of(block: &Block) -> Self {
         let body = Self {
             size: 15.,
             line_height: 26.,
             weight: FontWeight::NORMAL,
             color: TEXT_PRIMARY,
             space_above: 0.,
+        };
+        // Um título recolhível tem o tamanho do título do nível dele.
+        let kind = match block.heading_level() {
+            Some(1) => BlockKind::Heading1,
+            Some(2) => BlockKind::Heading2,
+            Some(3) => BlockKind::Heading3,
+            _ => block.kind,
         };
         match kind {
             BlockKind::Heading1 => Self {

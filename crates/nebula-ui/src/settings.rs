@@ -54,7 +54,7 @@ impl Settings {
     pub(crate) fn page_width(&self) -> f32 {
         match self.width {
             PageWidth::Normal => nebula_editor::DEFAULT_COLUMN_WIDTH,
-            PageWidth::Wide => 1000.,
+            PageWidth::Wide => 1200.,
             PageWidth::Full => 10_000.,
         }
     }

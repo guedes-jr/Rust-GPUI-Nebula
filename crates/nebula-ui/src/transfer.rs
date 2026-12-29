@@ -173,11 +173,7 @@ impl Workspace {
         }
         let mut keep = std::collections::HashSet::new();
         for page in self.tree.all() {
-            if let Some(asset) = page
-                .cover
-                .as_deref()
-                .and_then(|cover| cover.strip_prefix("asset:"))
-            {
+            if let Some(asset) = page.cover_asset() {
                 keep.insert(asset.to_string());
             }
             for block in self.page_blocks(page.id, cx) {

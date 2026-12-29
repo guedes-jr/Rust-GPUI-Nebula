@@ -82,7 +82,7 @@ impl PageFile {
         let cover = self
             .page
             .as_ref()
-            .and_then(|page| page.cover.as_deref()?.strip_prefix("asset:"))
+            .and_then(|page| page.cover_asset())
             .map(str::to_string);
         let blocks = PageDoc::from_snapshot(&self.snapshot)
             .map(|doc| doc.blocks())

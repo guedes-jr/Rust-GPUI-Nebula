@@ -18,8 +18,10 @@ use nebula_theme::{accent_gradient, color, palette::*};
 use crate::{assets::LucideIcon, workspace::Workspace};
 
 const PAGE_MAX_WIDTH: f32 = 760.;
-/// Quanto do ícone (64px) fica sobre a capa.
-const ICON_OVERLAP: f32 = 40.;
+/// Lado do ícone da página.
+const ICON_SIZE: f32 = 78.;
+/// Quanto do ícone fica sobre a capa.
+const ICON_OVERLAP: f32 = 42.;
 
 /// Coluna central com a largura de leitura, rolável.
 fn page_column(id: &'static str) -> (gpui_kit::Stateful<gpui_kit::Div>, gpui_kit::Div) {
@@ -40,7 +42,7 @@ impl Workspace {
     pub(crate) fn render_page(
         &self,
         id: PageId,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // O editor ocupa a área toda e rola sozinho: capa, título e rodapé são
@@ -54,7 +56,7 @@ impl Workspace {
                 .min_w_0()
                 .child(open.editor.clone())
                 .children(self.render_size_warning(id, cx))
-                .children(self.render_cover_picker(id, cx))
+                .children(self.render_cover_picker(id, window, cx))
                 .into_any_element(),
             None => self.render_unreadable(id, cx),
         }
@@ -96,12 +98,27 @@ impl Workspace {
             .into_any_element()
     }
 
+    /// A largura que o editor dá aos blocos da página `id`: o topo e o rodapé
+    /// usam a mesma, para tudo começar na mesma linha.
+    fn page_width(&self, id: PageId, cx: &Context<Self>) -> gpui_kit::Pixels {
+        self.editors
+            .get(&id)
+            .map_or(px(self.settings.page_width()), |open| {
+                open.editor.read(cx).page_width()
+            })
+    }
+
     /// Capa, ícone e título da página, no topo da lista do editor.
-    pub(crate) fn render_page_top(&self, id: PageId, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_page_top(
+        &self,
+        id: PageId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let Some(page) = self.tree.get(id) else {
             return div().into_any_element();
         };
-        let cover = self.render_cover(page, cx);
+        let cover = self.render_cover(page, window, cx);
         // Com capa, o ícone fica sobre a borda dela e o título logo abaixo.
         let top = match (cover.is_some(), page.icon.is_some()) {
             (true, true) => 0.,
@@ -115,7 +132,7 @@ impl Workspace {
                 div().w_full().flex().justify_center().child(
                     div()
                         .w_full()
-                        .max_w(px(self.settings.page_width()))
+                        .max_w(self.page_width(id, cx))
                         .px_12()
                         .pt(px(top))
                         .pb_6()
@@ -145,7 +162,7 @@ impl Workspace {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(self.settings.page_width()))
+                    .max_w(self.page_width(id, cx))
                     .px_12()
                     .pt_6()
                     .pb_24()
@@ -172,15 +189,15 @@ impl Workspace {
                     div()
                         .id("page-icon")
                         .test_support()
-                        .w(px(64.))
+                        .w(px(ICON_SIZE))
                         .rounded_lg()
                         .cursor_pointer()
                         .hover(|style| style.bg(color(BG_HOVER)))
                         .when(over_cover, |this| this.mt(px(-ICON_OVERLAP)))
-                        .text_size(px(48.))
-                        .line_height(px(64.))
+                        .mb_2()
+                        .text_size(px(ICON_SIZE * 0.86))
+                        .line_height(px(ICON_SIZE))
                         .flex()
-                        .justify_center()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.icon_picker = !this.icon_picker;
                             cx.notify();
@@ -195,9 +212,9 @@ impl Workspace {
                 Input::new(&self.title_input)
                     .id("page-title")
                     .appearance(false)
-                    .text_size(px(36.))
-                    .line_height(px(44.))
-                    .h(px(48.))
+                    .text_size(px(40.))
+                    .line_height(px(48.))
+                    .h(px(52.))
                     .px_0()
                     .font_weight(FontWeight::BOLD)
                     .text_color(color(TEXT_PRIMARY)),

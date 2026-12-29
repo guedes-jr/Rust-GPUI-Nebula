@@ -20,11 +20,11 @@ pub(crate) struct PageChrome {
 }
 
 impl Render for PageChrome {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (page, part) = (self.page, self.part);
         self.workspace
             .update(cx, |workspace, cx| match part {
-                Part::Top => workspace.render_page_top(page, cx),
+                Part::Top => workspace.render_page_top(page, window, cx),
                 Part::Bottom => workspace.render_page_bottom(page, cx),
             })
             .unwrap_or_else(|_| div().into_any_element())

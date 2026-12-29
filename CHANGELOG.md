@@ -1,5 +1,19 @@
 # Novidades
 
+## 0.1.9 — 29/12/2026
+
+**Novo**
+- Títulos recolhíveis em três tamanhos, no menu `/`
+- Reposicionar a imagem da capa arrastando
+
+**Melhorado**
+- Ícone, título, divisórias, textos e colunas começam e terminam na mesma linha
+- As páginas ficaram mais largas, e as que têm colunas aproveitam a janela
+- Capa, ícone e título maiores; blocos de código sem borda, com os botões ao passar o mouse
+
+**Corrigido**
+- Um esbarrão no trackpad deixava a primeira letra das linhas de código cortada
+
 ## 0.1.8 — 23/12/2026
 
 **Corrigido**

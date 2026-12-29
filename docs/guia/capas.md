@@ -7,6 +7,8 @@
 
 A galeria funciona sem internet.
 
+Para escolher a parte da imagem que aparece, passe o mouse na capa, clique em **Reposicionar**, arraste a imagem e clique em **Salvar posição**.
+
 ## Ligar a busca do Unsplash
 
 O Unsplash pede uma chave gratuita de cada pessoa.

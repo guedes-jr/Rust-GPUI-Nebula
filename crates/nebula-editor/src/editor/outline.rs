@@ -23,12 +23,7 @@ fn headings<'a>(blocks: impl Iterator<Item = &'a Block>) -> Vec<Heading> {
     let mut found: Vec<Heading> = blocks
         .filter(|block| !block.text.trim().is_empty())
         .filter_map(|block| {
-            let level = match block.kind {
-                BlockKind::Heading1 => 0,
-                BlockKind::Heading2 => 1,
-                BlockKind::Heading3 => 2,
-                _ => return None,
-            };
+            let level = block.heading_level()? - 1;
             Some(Heading {
                 id: block.id,
                 level,

@@ -94,6 +94,14 @@ impl Field {
         matches!(self, Field::Code(_) | Field::Pending { code: true, .. })
     }
 
+    /// O editor de código do bloco, se já foi criado.
+    pub(crate) fn code(&self) -> Option<&Entity<EditorState>> {
+        match self {
+            Field::Code(state) => Some(state),
+            _ => None,
+        }
+    }
+
     pub(crate) fn value(&self, cx: &App) -> SharedString {
         match self {
             Field::Pending { text, .. } => text.clone().into(),

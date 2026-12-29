@@ -251,6 +251,9 @@ impl PageEditor {
                 if let slash::Extra::Tone(tone) = item.extra {
                     self.doc.set_tone(id, tone)?;
                 }
+                if let slash::Extra::Toggle(level) = item.extra {
+                    self.doc.set_toggle_level(id, level)?;
+                }
                 if let slash::Extra::Diagram(example) = item.extra {
                     self.doc.set_lang(id, nebula_diagram::LANGUAGE)?;
                     if text.trim().is_empty() {

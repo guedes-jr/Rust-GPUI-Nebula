@@ -27,11 +27,13 @@ pub(crate) enum Extra {
     Tone(Tone),
     /// Tabela que já começa nesta visão.
     View(TableView),
+    /// Lista recolhível com este tamanho de título (0 é texto comum).
+    Toggle(u8),
     /// Pede um texto à IA.
     Ai,
 }
 
-pub(crate) const ITEMS: [SlashItem; 31] = [
+pub(crate) const ITEMS: [SlashItem; 34] = [
     SlashItem {
         kind: BlockKind::Paragraph,
         label: "Texto",
@@ -94,7 +96,31 @@ pub(crate) const ITEMS: [SlashItem; 31] = [
         hint: "Título que mostra ou esconde o que vem dentro",
         glyph: "▸",
         keywords: "toggle recolher expandir detalhes sanfona",
-        extra: Extra::None,
+        extra: Extra::Toggle(0),
+    },
+    SlashItem {
+        kind: BlockKind::Toggle,
+        label: "Título recolhível 1",
+        hint: "Título grande que mostra ou esconde a seção",
+        glyph: "▸1",
+        keywords: "toggle heading h1 recolher secao",
+        extra: Extra::Toggle(1),
+    },
+    SlashItem {
+        kind: BlockKind::Toggle,
+        label: "Título recolhível 2",
+        hint: "Título médio que mostra ou esconde a seção",
+        glyph: "▸2",
+        keywords: "toggle heading h2 recolher secao",
+        extra: Extra::Toggle(2),
+    },
+    SlashItem {
+        kind: BlockKind::Toggle,
+        label: "Título recolhível 3",
+        hint: "Título pequeno que mostra ou esconde a seção",
+        glyph: "▸3",
+        keywords: "toggle heading h3 recolher secao",
+        extra: Extra::Toggle(3),
     },
     SlashItem {
         kind: BlockKind::Quote,

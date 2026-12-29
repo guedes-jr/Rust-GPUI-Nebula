@@ -30,7 +30,7 @@ use nebula_model::PageId;
 use nebula_theme::{color, palette::*};
 
 use crate::{
-    cover::{COVER_HEIGHT, Cover, GRADIENTS, gradient},
+    cover::{Cover, GRADIENTS, cover_height, gradient},
     settings::chip,
     workspace::Workspace,
 };
@@ -77,6 +77,8 @@ pub(crate) struct SearchResult {
 }
 
 pub(crate) struct CoverState {
+    /// A capa sendo reposicionada, se houver.
+    pub(crate) reposition: Option<crate::cover::Reposition>,
     /// O seletor aberto, na página atual.
     pub(crate) open: Option<PickerTab>,
     pub(crate) key: KeyState,
@@ -118,6 +120,7 @@ impl CoverState {
             }),
         ];
         Self {
+            reposition: None,
             open: None,
             key: KeyState::Unread,
             query_input,
@@ -330,6 +333,7 @@ impl Workspace {
     pub(crate) fn render_cover_picker(
         &self,
         id: PageId,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let tab = self.covers.open?;
@@ -370,7 +374,7 @@ impl Workspace {
                 .id("cover-picker")
                 .test_support()
                 .absolute()
-                .top(px(COVER_HEIGHT + 8.))
+                .top(cover_height(window) + px(8.))
                 .right(px(16.))
                 .w(px(3. * THUMB_WIDTH + 2. * 8. + 24. + 2.))
                 .p_3()

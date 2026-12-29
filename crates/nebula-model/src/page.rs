@@ -70,13 +70,29 @@ pub struct PageMeta {
     pub favorite: bool,
     /// Na lixeira. As descendentes de uma página na lixeira também ficam ocultas.
     pub trashed: bool,
-    /// Capa no topo da página: `gradient:<n>` ou `asset:<id>`.
+    /// Capa no topo da página: `gradient:<n>`, `asset:<id>` ou
+    /// `unsplash:<foto>`, com a posição vertical no fim (`#y=30`).
     pub cover: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
 
+/// Separa a posição vertical (`#y=30`, em %) do fim de uma capa. Sem ela, a
+/// imagem fica centralizada.
+pub fn split_cover_position(cover: &str) -> (&str, f32) {
+    cover
+        .rsplit_once("#y=")
+        .and_then(|(cover, y)| Some((cover, y.parse::<u8>().ok()?.min(100) as f32 / 100.)))
+        .unwrap_or((cover, 0.5))
+}
+
 impl PageMeta {
+    /// O arquivo da biblioteca que a capa usa, se ela for uma imagem enviada.
+    pub fn cover_asset(&self) -> Option<&str> {
+        let (cover, _) = split_cover_position(self.cover.as_deref()?);
+        cover.strip_prefix("asset:")
+    }
+
     pub fn new(title: impl Into<String>) -> Self {
         Self::with_id(PageId::new(), title)
     }

@@ -132,6 +132,14 @@ impl PageDoc {
         Ok(())
     }
 
+    /// Tamanho de título de um toggle: 1 a 3, ou 0 para o texto comum.
+    pub fn set_toggle_level(&mut self, id: BlockId, level: u8) -> DocResult<()> {
+        let (_, map) = self.map_of(id)?;
+        map.insert("level", level.min(3) as i64)?;
+        self.commit();
+        Ok(())
+    }
+
     /// Recolhe ou expande um toggle.
     pub fn set_collapsed(&mut self, id: BlockId, collapsed: bool) -> DocResult<()> {
         let (_, map) = self.map_of(id)?;
